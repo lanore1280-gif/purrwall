@@ -1,0 +1,48 @@
+{
+  "luci-app-purrwall": {
+    "description": "PurrWall status and controlled configuration operations",
+    "read": {
+      "ubus": {
+        "purrwall": [
+          "snapshot",
+          "traffic"
+        ]
+      }
+    },
+    "write": {
+      "ubus": {
+        "purrwall": [
+          "snapshot",
+          "service",
+          "set_service_flags",
+          "delete_proxy",
+          "traffic",
+          "select_proxy",
+          "test_proxy",
+          "test_group",
+          "update_settings",
+          "update_dns",
+          "save_rule",
+          "delete_rule",
+          "move_rule",
+          "save_user_list",
+          "delete_user_list",
+          "move_user_list",
+          "save",
+          "apply",
+          "revert",
+          "validate",
+          "diagnostics",
+          "import_proxy",
+          "save_subscription",
+          "delete_subscription",
+          "import_amneziawg",
+          "delete_amneziawg",
+          "check_updates",
+          "update_meow",
+          "update_purrwall"
+        ]
+      }
+    }
+  }
+}

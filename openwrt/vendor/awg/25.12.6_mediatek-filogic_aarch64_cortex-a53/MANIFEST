@@ -1,0 +1,4 @@
+openwrt_release=25.12.6
+target=mediatek/filogic
+arch=aarch64_cortex-a53
+source=https://github.com/2Grey/awg-openwrt/releases/tag/v25.12.6

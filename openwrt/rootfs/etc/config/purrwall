@@ -1,0 +1,7 @@
+config service 'main'
+	option enabled '1'
+	option config_path '/etc/purrwall/config.json'
+	option state_dir '/etc/purrwall/state'
+	option working_dir '/var/lib/purrwall'
+	option meow_path '/usr/bin/meow'
+	option apply_timeout_secs '20'

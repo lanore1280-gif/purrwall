@@ -1,0 +1,14 @@
+[package]
+name = "purrwall-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "purrwall"
+path = "src/main.rs"
+
+[dependencies]
+purrwall-core = { path = "../purrwall-core" }
+purrwall-controller = { path = "../purrwall-controller" }
+serde_json.workspace = true

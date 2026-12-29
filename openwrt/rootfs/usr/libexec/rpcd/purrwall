@@ -1,0 +1,27 @@
+#!/bin/sh
+
+# Executable rpcd plugin. Method names are fixed and arguments arrive as JSON
+# on stdin, so there is no shell evaluation of user-controlled strings.
+
+case "$1" in
+    list)
+        cat <<'EOF'
+{"snapshot":{},"service":{},"select_proxy":{},"test_proxy":{},"test_group":{},"update_settings":{},"update_dns":{},"save_rule":{},"delete_rule":{},"move_rule":{},"save_user_list":{},"delete_user_list":{},"move_user_list":{},"save":{},"apply":{},"revert":{},"validate":{},"diagnostics":{},"import_proxy":{},"import_amneziawg":{},"delete_amneziawg":{},"save_subscription":{},"delete_subscription":{},"check_updates":{},"update_meow":{},"update_purrwall":{}}
+EOF
+        exit 0
+        ;;
+    call)
+        method="$2"
+        case "$method" in
+            snapshot|service|set_service_flags|traffic|delete_proxy|select_proxy|test_proxy|test_group|update_settings|update_dns|save_rule|delete_rule|move_rule|save_user_list|delete_user_list|move_user_list|save|apply|revert|validate|diagnostics|import_proxy|save_subscription|delete_subscription|import_amneziawg|delete_amneziawg|check_updates|update_meow|update_purrwall)
+                exec /usr/bin/purrwall rpc "$method"
+                ;;
+            *)
+                exit 1
+                ;;
+        esac
+        ;;
+    *)
+        exit 1
+        ;;
+esac

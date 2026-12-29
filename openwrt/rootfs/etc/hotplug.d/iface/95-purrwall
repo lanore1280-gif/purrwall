@@ -1,0 +1,39 @@
+#!/bin/sh
+# PurrWall WAN hotplug hook: restore policy routing and refresh upstream/AWG
+# endpoint IPs in nftables after netifd brings WAN back up (PPPoE/DHCP recovery).
+# Hotplug fires with ACTION, INTERFACE, DEVICE, IFINDEX in environment.
+
+[ "${ACTION:-}" = "ifup" ] || exit 0
+[ -x /usr/bin/purrwall ] || exit 0
+
+iface="${INTERFACE:-}"
+[ -n "$iface" ] || exit 0
+
+# Trigger only for WAN-like logical interfaces (wan, wan6, wwan, pppoe-wan, custom
+# non-LAN netifd interfaces whose physical device is not br-lan). Never fire on LAN.
+case "$iface" in
+    wan|wan6|wan_*|wwan|wwan6|pppoe-wan|l2tp-wan|dhcp-wan) ;;
+    *)
+        # Skip loopback and bridge LAN interfaces; allow any other netifd interface.
+        case "$iface" in
+            lo|br-lan|lan) exit 0 ;;
+        esac
+        ;;
+esac
+
+LOCKDIR="/tmp/purrwall-hotplug.lock"
+if ! mkdir "$LOCKDIR" 2>/dev/null; then
+    # Another hotplug run is already scheduled or running; drop duplicate.
+    exit 0
+fi
+
+# Run detached from the hotplug event so netifd does not block on nft/DNS calls,
+# and give netifd a moment to finish installing default routes and addresses.
+(
+    sleep 2
+    # Remove lock directory only after work completes; add a small retry guard.
+    /usr/bin/purrwall gateway hotplug >>/tmp/purrwall-hotplug.log 2>&1 || true
+    rmdir "$LOCKDIR" 2>/dev/null || rm -rf "$LOCKDIR"
+) </dev/null >/dev/null 2>&1 &
+
+exit 0

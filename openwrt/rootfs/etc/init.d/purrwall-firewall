@@ -1,0 +1,14 @@
+#!/bin/sh /etc/rc.common
+
+# Runs before normal firewall/network-dependent services on kill-switch boots.
+START=11
+STOP=99
+
+start() {
+    /usr/bin/purrwall gateway boot-guard
+}
+
+stop() {
+    # Re-arm rather than delete at shutdown when the stored plan uses kill switch.
+    /usr/bin/purrwall gateway stop
+}

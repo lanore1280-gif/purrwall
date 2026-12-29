@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "backend": "meow",
+  "general": {
+    "mixed_port": 17890,
+    "allow_lan": false,
+    "bind_address": "127.0.0.1",
+    "external_controller": "127.0.0.1:19090",
+    "secret": "",
+    "log_level": "info",
+    "ipv6": false,
+    "routing_mark": 9527
+  },
+  "dns": {
+    "enabled": false,
+    "listen": "127.0.0.1:11053",
+    "enhanced_mode": "redir-host",
+    "fake_ip_range": "198.18.0.0/16",
+    "nameserver": ["1.1.1.1"]
+  },
+  "transparent_proxy": {
+    "enabled": false,
+    "name": "tproxy-lan",
+    "listen": "0.0.0.0",
+    "port": 17893,
+    "udp": true,
+    "transparent": false
+  },
+  "proxies": [
+    {
+      "type": "ss", "name": "ss-example", "server": "192.0.2.10", "port": 8388,
+      "cipher": "chacha20-ietf-poly1305", "password": "test-password", "udp": true
+    },
+    {
+      "type": "trojan", "name": "trojan-example", "server": "trojan.example.com", "port": 443,
+      "password": "test-password", "sni": "tls.example.com", "skip_cert_verify": false,
+      "udp": true, "network": "ws", "ws_opts": {"path": "/trojan", "headers": {"Host": "cdn.example.com"}}
+    },
+    {
+      "type": "vmess", "name": "vmess-example", "server": "vmess.example.com", "port": 443,
+      "uuid": "11111111-1111-4111-8111-111111111111", "cipher": "auto", "udp": true,
+      "tls": true, "servername": "tls.example.com", "skip_cert_verify": false,
+      "network": "ws", "ws_opts": {"path": "/vmess", "headers": {"Host": "cdn.example.com"}},
+      "client_fingerprint": "chrome"
+    },
+    {
+      "type": "hysteria2", "name": "hy2-example", "server": "hy2.example.com", "port": 443,
+      "password": "test-password", "sni": "hy2.example.com", "skip_cert_verify": false,
+      "udp": true, "up": "30 Mbps", "down": "100 Mbps", "obfs": "salamander",
+      "obfs_password": "test-obfs", "ports": "443,8443-8445", "hop_interval": "30", "fast_open": true
+    }
+  ],
+  "proxy_providers": [
+    {
+      "name": "airport", "type": "http", "url": "https://provider.example/nodes",
+      "path": "providers/airport.yaml", "interval": 86400,
+      "health_check": {"enable": true, "url": "https://www.gstatic.com/generate_204", "interval": 300, "timeout": 5000}
+    }
+  ],
+  "subscriptions": [
+    {"name": "full-profile", "url": "https://provider.example/config", "interval": 3600, "prepend_rules": false}
+  ],
+  "proxy_groups": [
+    {
+      "name": "Proxy", "type": "select",
+      "proxies": ["ss-example", "trojan-example", "vmess-example", "hy2-example", "DIRECT"],
+      "use": ["airport"]
+    }
+  ],
+  "rules": [
+    {"type": "MATCH", "value": null, "target": "Proxy", "no_resolve": false}
+  ]
+}

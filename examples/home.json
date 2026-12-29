@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "backend": "meow",
+  "general": {
+    "mixed_port": 7890,
+    "allow_lan": false,
+    "bind_address": "127.0.0.1",
+    "external_controller": "127.0.0.1:9090",
+    "secret": "",
+    "log_level": "info",
+    "ipv6": false,
+    "routing_mark": 9527
+  },
+  "dns": {
+    "enabled": true,
+    "listen": "0.0.0.0:1053",
+    "enhanced_mode": "fake-ip",
+    "fake_ip_range": "198.18.0.0/16",
+    "nameserver": [
+      "1.1.1.1",
+      "8.8.8.8"
+    ]
+  },
+  "transparent_proxy": {
+    "enabled": true,
+    "name": "tproxy-lan",
+    "listen": "0.0.0.0",
+    "port": 7893,
+    "udp": true,
+    "transparent": false
+  },
+  "proxies": [
+    {
+      "type": "vless",
+      "name": "edge-01",
+      "server": "edge.example.com",
+      "port": 443,
+      "uuid": "11111111-1111-4111-8111-111111111111",
+      "udp": false,
+      "security": "reality",
+      "flow": "xtls-rprx-vision",
+      "servername": "www.example.com",
+      "reality": {
+        "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "short_id": "0123456789abcdef"
+      },
+      "client_fingerprint": "chrome"
+    }
+  ],
+  "proxy_groups": [
+    {
+      "name": "Proxy",
+      "type": "select",
+      "proxies": [
+        "edge-01",
+        "DIRECT"
+      ],
+      "url": null,
+      "interval": null,
+      "tolerance": null
+    }
+  ],
+  "rules": [
+    {
+      "type": "IP-CIDR",
+      "value": "192.168.0.0/16",
+      "target": "DIRECT",
+      "no_resolve": true
+    },
+    {
+      "type": "DOMAIN-SUFFIX",
+      "value": "example.com",
+      "target": "Proxy",
+      "no_resolve": false
+    },
+    {
+      "type": "MATCH",
+      "value": null,
+      "target": "Proxy",
+      "no_resolve": false
+    }
+  ]
+}

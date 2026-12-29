@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "backend": "meow",
+  "general": {
+    "mixed_port": 17890,
+    "allow_lan": false,
+    "bind_address": "127.0.0.1",
+    "external_controller": "127.0.0.1:19090",
+    "secret": "",
+    "log_level": "info",
+    "ipv6": false,
+    "routing_mark": 9527
+  },
+  "dns": {
+    "enabled": false,
+    "listen": "127.0.0.1:11053",
+    "enhanced_mode": "redir-host",
+    "fake_ip_range": "198.18.0.0/16",
+    "nameserver": ["1.1.1.1"]
+  },
+  "transparent_proxy": {
+    "enabled": false,
+    "name": "tproxy-lan",
+    "listen": "0.0.0.0",
+    "port": 17893,
+    "udp": true,
+    "transparent": false
+  },
+  "proxies": [],
+  "proxy_groups": [],
+  "rules": [
+    {
+      "type": "MATCH",
+      "value": null,
+      "target": "DIRECT",
+      "no_resolve": false
+    }
+  ]
+}
