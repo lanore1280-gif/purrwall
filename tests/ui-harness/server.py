@@ -32,7 +32,7 @@ BASE_CONFIG = {
         "fixMtu": False, "mtu": 1280, "dnsTunnelIsolation": False, "blockLanDoh": False,
         "utlsFingerprint": False, "utlsProfile": "chrome", "tlsFragment": False,
         "blockQuic": False, "blockIpv6Leak": False,
-        "autoCheckUpdates": True, "purrwallRepo": "https://github.com/lanore1280-gif/purrwall", "meowRepo": "https://github.com/madeye/meow-rs",
+        "autoCheckUpdates": True, "autoUpdateMeow": False, "autoUpdatePurrwall": False, "purrwallRepo": "https://github.com/lanore1280-gif/purrwall", "meowRepo": "https://github.com/madeye/meow-rs",
         "vpnEnabled": True, "autoReconnect": True,
     },
     "updates": {

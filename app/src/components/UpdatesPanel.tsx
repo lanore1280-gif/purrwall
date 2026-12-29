@@ -34,7 +34,7 @@ function JobProgress({ job }: { job: UpdateJobState }) {
 
 export default function UpdatesPanel() {
   const { snapshot, call, busy, refresh } = useDashboard()
-  const [purrwallRepo, setPurrwallRepo] = useState(snapshot?.settings.purrwallRepo ?? '')
+  const [purrwallRepo, setPurrwallRepo] = useState(snapshot?.settings.purrwallRepo || 'https://github.com/lanore1280-gif/purrwall')
   const [meowRepo, setMeowRepo] = useState(snapshot?.settings.meowRepo ?? 'https://github.com/madeye/meow-rs')
   const [formError, setFormError] = useState('')
   const jobRunning = snapshot?.updateJob?.running ?? false
@@ -71,7 +71,7 @@ export default function UpdatesPanel() {
 
   return <Panel
     title="Обновления PurrWall и Meow"
-    description="Проверка новых версий работает раздельно. Установка — только по вашей кнопке, никогда автоматически."
+    description="Ручная установка в любой момент или независимое автообновление раз в сутки для Meow и PurrWall."
     className="updates-panel"
     action={<button className="button button-secondary button-small" disabled={busy !== null || jobRunning} onClick={() => void call('check_updates')}>
       <RefreshCw />{busy === 'check_updates' ? 'Проверяем…' : 'Проверить обновления'}
@@ -91,6 +91,13 @@ export default function UpdatesPanel() {
           <Download />{jobRunning ? 'Установка идёт…' : 'Обновить PurrWall'}
         </button>}
         {pwJob && <JobProgress job={pwJob} />}
+        <SettingToggle
+          title="Автообновление PurrWall (раз в сутки)"
+          description="Раз в сутки сам проверяет и устанавливает новую версию PurrWall, если она вышла. Настройки, профили и списки сохраняются."
+          checked={settings.autoUpdatePurrwall}
+          disabled={busy !== null || jobRunning}
+          onChange={(autoUpdatePurrwall) => void call('update_settings', { settings: { ...settings, autoUpdatePurrwall } })}
+        />
         {updates.purrwall.error && <p className="update-note">{updates.purrwall.error}</p>}
       </div>
 
@@ -107,6 +114,13 @@ export default function UpdatesPanel() {
           <Download />{jobRunning ? 'Установка идёт…' : 'Обновить Meow'}
         </button>}
         {meowJob && <JobProgress job={meowJob} />}
+        <SettingToggle
+          title="Автообновление Meow (раз в сутки)"
+          description="Раз в сутки сам проверяет и обновляет ядро Meow при выходе новой версии — с проверкой SHA-256, meow -t и откатом при ошибке."
+          checked={settings.autoUpdateMeow}
+          disabled={busy !== null || jobRunning}
+          onChange={(autoUpdateMeow) => void call('update_settings', { settings: { ...settings, autoUpdateMeow } })}
+        />
         {updates.meow.error && <p className="update-note">{updates.meow.error}</p>}
       </div>
     </div>
@@ -120,16 +134,16 @@ export default function UpdatesPanel() {
     </div>
 
     <details className="updates-repo-details">
-      <summary>Адреса репозиториев GitHub и авто-проверка</summary>
+      <summary>Адреса репозиториев GitHub и проверка наличия</summary>
       <SettingToggle
-        title="Проверять обновления автоматически"
-        description="Раз в день роутер тихо смотрит, не вышло ли новых версий. Он ничего не скачивает и не ставит сам — обновление происходит только по вашему нажатию кнопки выше."
+        title="Проверять наличие обновлений раз в сутки"
+        description="Раз в сутки проверяет наличие новых версий без их установки. Для автоматической установки включите переключатели «Автообновление» выше."
         checked={settings.autoCheckUpdates}
         disabled={busy !== null}
         onChange={(autoCheckUpdates) => void call('update_settings', { settings: { ...settings, autoCheckUpdates } })}
       />
       <div className="form-grid updates-repo-form">
-        <label className="form-field"><span>Репозиторий PurrWall (URL GitHub)</span><input value={purrwallRepo} placeholder="https://github.com/ваш-логин/purrwall" onChange={(e) => setPurrwallRepo(e.target.value)} /></label>
+        <label className="form-field"><span>Репозиторий PurrWall (URL GitHub)</span><input value={purrwallRepo} placeholder="https://github.com/lanore1280-gif/purrwall" onChange={(e) => setPurrwallRepo(e.target.value)} /></label>
         <label className="form-field"><span>Репозиторий Meow (URL GitHub)</span><input value={meowRepo} placeholder="https://github.com/madeye/meow-rs" onChange={(e) => setMeowRepo(e.target.value)} /></label>
       </div>
       {formError && <p className="form-error" role="alert">{formError}</p>}

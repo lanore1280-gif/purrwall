@@ -216,7 +216,7 @@ fn run() -> Result<()> {
             let settings = read_settings()?;
             let engine = purrwall_controller::UpdateEngine::new(settings.clone(), purrwall_controller::updates::UpdatePaths::from_service(&settings));
             let checked = engine.auto_check()?;
-            println!("OK: auto-check {}", if checked { "performed" } else { "skipped (disabled or already checked within 24h)" });
+            println!("OK: auto-check {}", if checked { "performed" } else { "skipped (disabled or already done within 24h)" });
         }
         "rpc" => {
             let method = required_path(arguments.next(), "rpc requires a fixed method name")?;

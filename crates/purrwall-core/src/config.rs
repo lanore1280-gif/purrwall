@@ -42,7 +42,11 @@ pub struct AppConfig {
 pub struct UpdatesConfig {
     #[serde(default = "default_true")]
     pub auto_check: bool,
-    #[serde(default = "default_purrwall_repo")]
+    #[serde(default)]
+    pub auto_update_meow: bool,
+    #[serde(default)]
+    pub auto_update_purrwall: bool,
+    #[serde(default)]
     pub purrwall_repo: String,
     #[serde(default = "default_meow_repo")]
     pub meow_repo: String,
@@ -52,6 +56,8 @@ impl Default for UpdatesConfig {
     fn default() -> Self {
         Self {
             auto_check: true,
+            auto_update_meow: false,
+            auto_update_purrwall: false,
             purrwall_repo: default_purrwall_repo(),
             meow_repo: default_meow_repo(),
         }

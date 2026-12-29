@@ -62,7 +62,7 @@
   - Polling automatically pauses while the browser tab is hidden.
 - **Manual updates with integrity checks**
   - Independent **PurrWall** and **Meow** updates via the official GitHub Releases API, with a background progress bar.
-  - **SHA-256** verification against the release `.sha256` asset. Updates are **never** installed automatically.
+  - **SHA-256** verification against the release `.sha256` asset. Updates are **manual by default**; separate **Auto-update Meow (daily)** and **Auto-update PurrWall (daily)** switches enable independent daily installation of newer releases (both off by default).
   - Meow updates run `meow -t` before replacing the binary, keep `/usr/bin/meow.bak`, and roll back automatically on failure. PurrWall updates preserve all user configurations and lists.
 
 ## Screenshots
@@ -74,6 +74,9 @@
 | Routing lists and rules | Network and compatibility settings |
 | :---: | :---: |
 | ![Routing](docs/screenshots/routing-dark.png) | ![Settings](docs/screenshots/settings-dark.png) |
+
+
+![Meow and PurrWall updates](docs/screenshots/updates-panel-dark.png)
 
 ## Install from release
 
@@ -138,6 +141,8 @@ Output in `dist/`:
 
 - `dist/purrwall-0.1.0-aarch64-rc1.tar.gz`
 - `dist/purrwall-0.1.0-aarch64-rc1.tar.gz.sha256`
+
+The official update repository `https://github.com/lanore1280-gif/purrwall` is preconfigured in the build (editable in Settings).
 
 The build script verifies the static ELF binary (`EM_AARCH64`, no `PT_INTERP`), verifies the official Meow tarball SHA-256, normalizes line endings to **LF**, and regenerates `MANIFEST.sha256`.
 

@@ -12,7 +12,7 @@
 //!   failure); on failure restore the binary and report an error.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -79,6 +79,10 @@ pub struct UpdatesStateFile {
     pub last_checked_at: Option<String>,
     #[serde(default)]
     pub last_checked_epoch: u64,
+    #[serde(default)]
+    pub last_meow_auto_update_epoch: u64,
+    #[serde(default)]
+    pub last_purrwall_auto_update_epoch: u64,
     #[serde(default)]
     pub purrwall: ComponentUpdateStatus,
     #[serde(default)]
@@ -147,18 +151,92 @@ impl UpdateEngine {
         serde_json::from_slice(&bytes).map_err(|e| Error::Message(format!("текущий конфиг повреждён: {e}")))
     }
 
-    /// Runs background discovery only if auto_check is enabled and >=24h elapsed.
+    /// Background tick from cron: checks release availability when due (every 24h),
+    /// and installs Meow and/or PurrWall updates only when their independent daily
+    /// auto-update switches are enabled and a newer version is available.
     pub fn auto_check(&self) -> Result<bool> {
         let config = self.load_active_config()?;
-        if !config.updates.auto_check {
+        let want_meow = config.updates.auto_update_meow;
+        let want_pw = config.updates.auto_update_purrwall;
+        if !config.updates.auto_check && !want_meow && !want_pw {
             return Ok(false);
         }
+
+        // Prevent overlapping cron runs from downloading/installing concurrently.
+        fs::create_dir_all(&self.paths.tmp_dir)?;
+        let lock_path = self.paths.tmp_dir.join("purrwall-auto-update.lock");
+        let lock_file = OpenOptions::new().write(true).create_new(true).open(&lock_path);
+        let _lock_file = match lock_file {
+            Ok(f) => f,
+            Err(_) => return Ok(false), // another auto-update is already running
+        };
+        struct LockGuard(PathBuf);
+        impl Drop for LockGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
+        let _lock_guard = LockGuard(lock_path);
+
         let now = unix_now();
         let previous = self.saved_state();
-        if previous.last_checked_epoch > 0 && now.saturating_sub(previous.last_checked_epoch) < AUTO_CHECK_INTERVAL_SECS {
+        let elapsed = |last: u64| last == 0 || now.saturating_sub(last) >= AUTO_CHECK_INTERVAL_SECS;
+        let check_due = config.updates.auto_check && elapsed(previous.last_checked_epoch);
+        let meow_due = want_meow && elapsed(previous.last_meow_auto_update_epoch);
+        let pw_due = want_pw && elapsed(previous.last_purrwall_auto_update_epoch);
+
+        if !check_due && !meow_due && !pw_due {
             return Ok(false);
         }
-        self.check_updates();
+
+        if check_due || meow_due || pw_due {
+            self.check_updates();
+        }
+
+        if meow_due {
+            let state = self.saved_state();
+            let mut success = true;
+            if state.meow.update_available {
+                if let Err(error) = self.update_meow() {
+                    eprintln!("auto-update Meow failed: {error}");
+                    success = false;
+                    let mut st = self.saved_state();
+                    st.meow.error = Some(sanitize_error(&error.to_string()));
+                    let _ = self.save_state(&st);
+                }
+            }
+            if success {
+                let mut st = self.saved_state();
+                st.last_meow_auto_update_epoch = now;
+                let _ = self.save_state(&st);
+            }
+        }
+
+        if pw_due {
+            let state = self.saved_state();
+            let mut success = true;
+            if state.purrwall.update_available {
+                if let Err(error) = self.update_purrwall() {
+                    eprintln!("auto-update PurrWall failed: {error}");
+                    success = false;
+                    let mut st = self.saved_state();
+                    st.purrwall.error = Some(sanitize_error(&error.to_string()));
+                    let _ = self.save_state(&st);
+                }
+            }
+            if success {
+                let mut st = self.saved_state();
+                st.last_purrwall_auto_update_epoch = now;
+                let _ = self.save_state(&st);
+            }
+        }
+
+        if check_due || meow_due || pw_due {
+            let mut st = self.saved_state();
+            st.last_checked_epoch = now;
+            st.last_checked_at = Some(crate::rpc::iso_now());
+            let _ = self.save_state(&st);
+        }
         Ok(true)
     }
 
@@ -1117,6 +1195,29 @@ fn replace_file(from: &Path, to: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_check_disabled_when_all_flags_off_and_defaults_off() {
+        let mut cfg = AppConfig::example();
+        assert!(!cfg.updates.auto_update_meow);
+        assert!(!cfg.updates.auto_update_purrwall);
+        cfg.updates.auto_check = false;
+        let base = std::env::temp_dir().join(format!("purrwall-autotest-{}", std::process::id()));
+        let paths = UpdatePaths {
+            meow_bin: base.join("meow"),
+            purrwall_bin: base.join("purrwall"),
+            init_script: base.join("init.d"),
+            config_path: base.join("config.json"),
+            working_dir: base.clone(),
+            state_dir: base.join("state"),
+            tmp_dir: base.join("tmp"),
+            arch: "aarch64".to_owned(),
+            restart_timeout: Duration::from_secs(1),
+        };
+        let engine = UpdateEngine::new(ServiceSettings::default(), paths).with_config_override(cfg);
+        assert!(!engine.auto_check().unwrap());
+        let _ = fs::remove_dir_all(base);
+    }
 
     #[test]
     fn version_comparison_and_semver_extraction_work() {

@@ -34,7 +34,7 @@ add_cron_check() {
         grep -v "$CRON_MARKER" /etc/crontabs/root > "$WORK/crontab.new" 2>/dev/null || true
         cat "$WORK/crontab.new" > /etc/crontabs/root
     fi
-    echo "23 */6 * * * /usr/bin/purrwall update auto-check >/dev/null 2>&1 $CRON_MARKER" >> /etc/crontabs/root
+    echo "23 * * * * /usr/bin/purrwall update auto-check >/dev/null 2>&1 $CRON_MARKER" >> /etc/crontabs/root
     /etc/init.d/cron restart >/dev/null 2>&1 || /etc/init.d/cron reload >/dev/null 2>&1 || true
 }
 
@@ -369,7 +369,7 @@ fi
 /etc/init.d/purrwall-watchdog enable
 /etc/init.d/purrwall-watchdog restart >/dev/null 2>&1 || /etc/init.d/purrwall-watchdog start >/dev/null 2>&1 || true
 
-# Background release discovery (checks at most once per 24h; never auto-installs).
+# Hourly cron tick: local check of 24h intervals; optional per-component auto-update.
 add_cron_check
 
 /etc/init.d/rpcd restart

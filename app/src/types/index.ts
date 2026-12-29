@@ -108,6 +108,8 @@ export interface PurrwallSettings {
   blockQuic: boolean
   blockIpv6Leak: boolean
   autoCheckUpdates: boolean
+  autoUpdateMeow: boolean
+  autoUpdatePurrwall: boolean
   purrwallRepo: string
   meowRepo: string
 }

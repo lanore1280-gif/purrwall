@@ -41,7 +41,7 @@ Hotplug `/etc/hotplug.d/iface/95-purrwall` updates `ip rule` / `ip route` and re
 
 ## Safety and updates
 
-- Updates of **Meow** and **PurrWall** are manual-only (never auto-installed). Auto-check (every 24 h) only checks availability.
+- Updates of **Meow** and **PurrWall** are manual by default. Independent daily auto-update switches (`auto_update_meow`, `auto_update_purrwall`, default off) install only when a newer version is available; availability check (`auto_check`) runs every 24 h without installing. Cron ticks hourly and throttles by per-component timestamps.
 - Downloads use GitHub's official Releases API asset endpoint with `Accept: application/octet-stream` and SHA-256 verification from `<asset>.sha256`.
 - Download and installation run in a detached `update-worker` process so RPC never hits the 30-second rpcd timeout; progress is reported via `snapshot.updateJob`.
 - Meow updates verify the archive SHA-256, run `meow -t` before replacing the binary, keep `/usr/bin/meow.bak`, and roll back automatically if readiness checks fail.

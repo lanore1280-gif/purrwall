@@ -113,6 +113,10 @@ pub struct PurrwallSettingsDto {
     #[serde(default = "default_true_bool")]
     pub auto_check_updates: bool,
     #[serde(default)]
+    pub auto_update_meow: Option<bool>,
+    #[serde(default)]
+    pub auto_update_purrwall: Option<bool>,
+    #[serde(default)]
     pub purrwall_repo: String,
     #[serde(default = "default_meow_repo_str")]
     pub meow_repo: String,
@@ -798,6 +802,12 @@ impl RpcServer {
             config.network_compat.block_quic = input.block_quic;
             config.general.block_ipv6_leak = input.block_ipv6_leak;
             config.updates.auto_check = input.auto_check_updates;
+            if let Some(v) = input.auto_update_meow {
+                config.updates.auto_update_meow = v;
+            }
+            if let Some(v) = input.auto_update_purrwall {
+                config.updates.auto_update_purrwall = v;
+            }
             config.updates.purrwall_repo = input.purrwall_repo.trim().to_owned();
             config.updates.meow_repo = if input.meow_repo.trim().is_empty() {
                 crate::updates::DEFAULT_MEOW_REPO.to_owned()
@@ -1740,6 +1750,8 @@ fn settings_view(config: &AppConfig, service: &ServiceSettings) -> Value {
         "blockQuic": config.network_compat.block_quic,
         "blockIpv6Leak": config.general.block_ipv6_leak,
         "autoCheckUpdates": config.updates.auto_check,
+        "autoUpdateMeow": config.updates.auto_update_meow,
+        "autoUpdatePurrwall": config.updates.auto_update_purrwall,
         "purrwallRepo": config.updates.purrwall_repo,
         "meowRepo": config.updates.meow_repo,
     })

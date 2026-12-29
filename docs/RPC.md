@@ -50,7 +50,9 @@
 - `utlsFingerprint` (bool, default false), `utlsProfile` (`"chrome"` | `"random"`, default `"chrome"`, значение `randomized` отвергается валидацией);
 - `tlsFragment` (bool, default false) — при `true` валидатор отклоняет с ошибкой «не поддерживается Meow 0.33.3»;
 - `blockQuic` (bool, default false);
-- `autoCheckUpdates` (bool, default **true**), `purrwallRepo` (string, URL репозитория GitHub или пусто), `meowRepo` (string, default `https://github.com/madeye/meow-rs`).
+- `autoCheckUpdates` (bool, default **true**) — только проверка наличия новых версий раз в сутки;
+- `autoUpdateMeow` и `autoUpdatePurrwall` (bool, optional, default **false**) — независимое автообновление Meow и PurrWall раз в сутки (устанавливают только при наличии новой версии);
+- `purrwallRepo` (string, default `https://github.com/lanore1280-gif/purrwall`), `meowRepo` (string, default `https://github.com/madeye/meow-rs`).
 
 Важно: `settings_view` возвращает строго те поля, которые принимает `PurrwallSettingsDto` (`deny_unknown_fields`) — полный `snapshot.settings` можно передавать обратно в `update_settings` без ошибки round-trip.
 

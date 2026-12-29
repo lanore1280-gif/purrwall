@@ -556,6 +556,7 @@ select { min-height: 40px; padding: 0 10px; }
 .update-pill.new { background: var(--ns-accent); color: oklch(98% 0 0); border-color: transparent; }
 .update-versions { margin: 0; font-size: 11px; color: var(--ns-text-muted); }
 .update-note { margin: 0; font-size: 11px; line-height: 1.45; color: var(--ns-text-muted); }
+.update-card .setting-toggle { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--ns-border, rgba(127,127,127,0.18)); }
 .updates-safe-banner { width: 100%; box-sizing: border-box; margin-top: 14px; }
 .updates-repo-details { margin-top: 12px; border-top: 1px solid var(--ns-border); padding-top: 10px; }
 .updates-repo-details summary { cursor: pointer; font-size: 12px; font-weight: 650; color: var(--ns-text-muted); padding: 6px 0; }

@@ -16,14 +16,19 @@
     "listen": "0.0.0.0:1053",
     "enhanced_mode": "fake-ip",
     "fake_ip_range": "198.18.0.0/16",
-    "nameserver": ["1.1.1.1", "8.8.8.8"]
+    "nameserver": [
+      "1.1.1.1",
+      "8.8.8.8"
+    ]
   },
   "transparent_proxy": {
     "enabled": true,
     "name": "tproxy-lan",
     "listen": "0.0.0.0",
     "port": 7893,
-    "interfaces": ["br-lan"],
+    "interfaces": [
+      "br-lan"
+    ],
     "udp": true,
     "transparent": true,
     "dns_hijack": true,
@@ -48,5 +53,12 @@
       "target": "DIRECT",
       "no_resolve": false
     }
-  ]
+  ],
+  "updates": {
+    "auto_check": true,
+    "auto_update_meow": false,
+    "auto_update_purrwall": false,
+    "purrwall_repo": "https://github.com/lanore1280-gif/purrwall",
+    "meow_repo": "https://github.com/madeye/meow-rs"
+  }
 }

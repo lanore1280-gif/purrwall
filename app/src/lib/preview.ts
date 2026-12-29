@@ -67,7 +67,7 @@ function initialSnapshot(): AppSnapshot {
     settings: {
       enabled: true, allowLan: true, ipv6: false, transparentProxy: true, tcpMode: 'tproxy', udp: true, dnsHijack: true, killSwitch: false, logLevel: 'info', mixedPort: 7890, apiPort: 9090, routingMark: 9527,
       fixMtu: false, mtu: 1280, dnsTunnelIsolation: false, blockLanDoh: false, utlsFingerprint: false, utlsProfile: 'chrome', tlsFragment: false, blockQuic: false, blockIpv6Leak: false,
-      autoCheckUpdates: true, purrwallRepo: '', meowRepo: 'https://github.com/madeye/meow-rs',
+      autoCheckUpdates: true, autoUpdateMeow: false, autoUpdatePurrwall: false, purrwallRepo: 'https://github.com/lanore1280-gif/purrwall', meowRepo: 'https://github.com/madeye/meow-rs',
     },
     router: {
       model: 'Cudy WR3000S (preview)', cpuModel: 'MediaTek MT7981B', cpuCores: 4, cpuUsagePercent: 17.5, loadAverage: [0.42, 0.38, 0.31], temperatureC: 48.6,
