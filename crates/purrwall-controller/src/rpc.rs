@@ -808,7 +808,7 @@ impl RpcServer {
             if let Some(v) = input.auto_update_purrwall {
                 config.updates.auto_update_purrwall = v;
             }
-            config.updates.purrwall_repo = input.purrwall_repo.trim().to_owned();
+            config.updates.purrwall_repo = if input.purrwall_repo.trim().is_empty() { crate::updates::DEFAULT_PURRWALL_REPO.to_owned() } else { input.purrwall_repo.trim().to_owned() };
             config.updates.meow_repo = if input.meow_repo.trim().is_empty() {
                 crate::updates::DEFAULT_MEOW_REPO.to_owned()
             } else {
@@ -1752,7 +1752,7 @@ fn settings_view(config: &AppConfig, service: &ServiceSettings) -> Value {
         "autoCheckUpdates": config.updates.auto_check,
         "autoUpdateMeow": config.updates.auto_update_meow,
         "autoUpdatePurrwall": config.updates.auto_update_purrwall,
-        "purrwallRepo": config.updates.purrwall_repo,
+        "purrwallRepo": if config.updates.purrwall_repo.trim().is_empty() { crate::updates::DEFAULT_PURRWALL_REPO.to_owned() } else { config.updates.purrwall_repo.clone() },
         "meowRepo": config.updates.meow_repo,
     })
 }
@@ -2385,6 +2385,14 @@ mod tests {
         let mtk = parse_cpu_info("processor\t: 0\nsystem type\t: MediaTek MT7981\nHardware\t: MT7981\nprocessor\t: 1\nprocessor\t: 2\nprocessor\t: 3\n");
         assert_eq!(mtk.0, "MT7981");
         assert_eq!(mtk.1, 4);
+    }
+
+    #[test]
+    fn empty_purrwall_repo_falls_back_to_default_in_settings_view() {
+        let mut cfg = AppConfig::example();
+        cfg.updates.purrwall_repo = "   ".to_owned();
+        let v = settings_view(&cfg, &ServiceSettings::default());
+        assert_eq!(v.get("purrwallRepo").and_then(|x| x.as_str()), Some(crate::updates::DEFAULT_PURRWALL_REPO));
     }
 
     #[test]

@@ -85,6 +85,35 @@
 - OpenWrt **23.05+** or **25.12+** on **aarch64** (for example, MediaTek Filogic boards), ~12–16 MB of free flash and ~50 MB RAM for the Meow process.
 - AmneziaWG requires `kmod-amneziawg` and `amneziawg-tools` (the installer uses verified bundled packages for supported OpenWrt versions or the standard package manager).
 
+### SSH installer directly on the router (menu 1–5 and y/n)
+
+The `installer/purrwall-ssh.sh` script runs **directly on the OpenWrt router** inside an SSH session (BusyBox `ash`; no `scp`, `sftp`, or `python` needed on the router). The **router itself downloads** the package and checksum straight from GitHub's official Releases API. You only press menu keys (`1`–`5`, `0` to quit) and answer `y` / `n` (`Enter` accepts the default):
+
+- `1` — install or update PurrWall (configs, lists, and profiles are preserved; config backup saved in `/tmp` on the router);
+- `2` — check router, service, interface, and routing-list status (read-only);
+- `3` — download the package to `/tmp` on the router and verify SHA-256 without installing;
+- `4` — save a backup of configs on the router (`/tmp`);
+- `5` — uninstall PurrWall (`y/n` choice: keep configs or remove everything).
+
+**Windows — one click:** download `Install-PurrWall-SSH.cmd` from the [latest release](https://github.com/lanore1280-gif/purrwall/releases/latest) and double-click it (defaults to `192.168.1.1` and `root` — just press Enter or type your own values). Or run in PowerShell:
+
+```powershell
+irm https://github.com/lanore1280-gif/purrwall/releases/latest/download/Install-PurrWall-SSH.cmd -OutFile "$env:TEMP\Install-PurrWall-SSH.cmd"; & "$env:TEMP\Install-PurrWall-SSH.cmd"
+```
+
+**Linux / macOS — one command in your PC terminal:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/lanore1280-gif/purrwall/main/installer/purrwall-ssh.sh -o /tmp/purrwall-ssh.sh && ssh root@192.168.1.1 'cat > /tmp/purrwall-ssh.sh' < /tmp/purrwall-ssh.sh && ssh -t root@192.168.1.1 'sh /tmp/purrwall-ssh.sh; rc=$?; rm -f /tmp/purrwall-ssh.sh; exit $rc'
+```
+
+**If you are already inside an SSH session on the router** (`ssh root@192.168.1.1`), run two commands right on the router:
+
+```sh
+uclient-fetch -q -O /tmp/purrwall-ssh.sh https://raw.githubusercontent.com/lanore1280-gif/purrwall/main/installer/purrwall-ssh.sh
+sh /tmp/purrwall-ssh.sh
+```
+
 ### Commands (on the router over SSH)
 
 Download `purrwall-0.1.0-aarch64-rc1.tar.gz` and `purrwall-0.1.0-aarch64-rc1.tar.gz.sha256` from the [Releases page](https://github.com/lanore1280-gif/purrwall/releases) and copy them to `/tmp` on your router (or download directly on the router with `uclient-fetch`).
@@ -117,7 +146,7 @@ Next, inside the PurrWall UI:
 
 ## Updating and uninstalling
 
-- **Updating:** use the *Update PurrWall* / *Update Meow* buttons in the Updates panel (Overview and Settings), or run `./install.sh` from a newer archive. Both `/etc/config/purrwall` and `/etc/purrwall/config.json` are preserved on upgrade. The bundle ships official Meow `v0.33.3`, which can be updated to a newer release (verified with `v0.34.1`) right from the UI.
+- **Updating:** use the *Update PurrWall* / *Update Meow* buttons in the Updates panel (Overview and Settings), or run `./install.sh` from a newer archive. The update repository defaults to `https://github.com/lanore1280-gif/purrwall` (an empty value in an older config automatically falls back to this URL). **Two independent daily auto-update switches** — one for Meow and one for PurrWall — are available and off by default. Both `/etc/config/purrwall` and `/etc/purrwall/config.json` are preserved on upgrade. The bundle ships official Meow `v0.33.3`, which can be updated to a newer release (verified with `v0.34.1`) right from the UI.
 - **Uninstall (keep configuration):**
   ```sh
   /tmp/purrwall-0.1.0-aarch64-rc1/uninstall.sh

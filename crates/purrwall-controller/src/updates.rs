@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use crate::uci::ServiceSettings;
 
 pub const DEFAULT_MEOW_REPO: &str = "https://github.com/madeye/meow-rs";
+pub const DEFAULT_PURRWALL_REPO: &str = "https://github.com/lanore1280-gif/purrwall";
 pub const AUTO_CHECK_INTERVAL_SECS: u64 = 86_400;
 pub const PURRWALL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -415,9 +416,7 @@ impl UpdateEngine {
         cb(2, "Получение информации о релизе PurrWall…", 0, 0);
         let config = self.load_active_config()?;
         let repo = config.updates.purrwall_repo.trim();
-        if repo.is_empty() {
-            return Err(Error::Message("Укажите URL репозитория PurrWall в настройках обновлений".to_owned()));
-        }
+        let repo = if repo.is_empty() { DEFAULT_PURRWALL_REPO } else { repo };
         let release = fetch_latest_release(repo)?;
         let asset = select_purrwall_asset(&release, &self.paths.arch)?;
         let tag = release.tag.trim_start_matches('v').to_owned();
@@ -593,13 +592,7 @@ fn component_view(status: &ComponentUpdateStatus) -> Value {
 
 fn check_purrwall_release(config: &AppConfig, arch: &str, _now: u64) -> Result<ComponentUpdateStatus> {
     let repo = config.updates.purrwall_repo.trim();
-    if repo.is_empty() {
-        return Ok(ComponentUpdateStatus {
-            current: PURRWALL_VERSION.to_owned(),
-            error: Some("URL репозитория PurrWall не задан — укажите его в настройках обновлений".to_owned()),
-            ..Default::default()
-        });
-    }
+    let repo = if repo.is_empty() { DEFAULT_PURRWALL_REPO } else { repo };
     let release = fetch_latest_release(repo)?;
     let asset = select_purrwall_asset(&release, arch).ok();
     let latest = release.tag.trim_start_matches('v').to_owned();
