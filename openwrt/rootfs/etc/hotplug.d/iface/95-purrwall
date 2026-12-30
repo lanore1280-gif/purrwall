@@ -33,6 +33,9 @@ fi
     sleep 2
     # Remove lock directory only after work completes; add a small retry guard.
     /usr/bin/purrwall gateway hotplug >>/tmp/purrwall-hotplug.log 2>&1 || true
+    # Refresh DoH leaf certificate (WAN IP + sslip.io SAN) and LAN hairpin after
+    # the provider changes the WAN lease; restarts DoH uhttpd only on real change.
+    /usr/bin/purrwall doh-refresh >>/tmp/purrwall-hotplug.log 2>&1 || true
     rmdir "$LOCKDIR" 2>/dev/null || rm -rf "$LOCKDIR"
 ) </dev/null >/dev/null 2>&1 &
 

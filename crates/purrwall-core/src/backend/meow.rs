@@ -105,16 +105,27 @@ fn to_document(config: &AppConfig) -> Value {
             // proxy tag), which breaks certificate verification. Proxy routing
             // of DoH must use the `?proxy=<tag>` query parameter instead.
             let tag = url_encode_query_value(&dns_tunnel_target(config));
-            let doh = vec![
-                format!("https://1.1.1.1/dns-query?proxy={tag}"),
-                format!("https://8.8.8.8/dns-query?proxy={tag}"),
-            ];
-            dns.insert("nameserver".to_owned(), json!(doh));
+            let entries: Vec<String> = if config.dns.nameserver.is_empty() {
+                vec!["1.1.1.1".to_owned(), "8.8.8.8".to_owned()]
+            } else {
+                config.dns.nameserver.clone()
+            };
+            let list: Vec<String> = entries.iter().map(|entry| tunnel_nameserver_entry(entry, &tag)).collect();
+            dns.insert("nameserver".to_owned(), json!(list));
             dns.insert("respect-rules".to_owned(), json!(true));
             dns.insert("default-nameserver".to_owned(), json!(["1.1.1.1", "8.8.8.8"]));
             dns.insert("proxy-server-nameserver".to_owned(), json!(["1.1.1.1", "8.8.8.8"]));
         } else {
             dns.insert("nameserver".to_owned(), json!(config.dns.nameserver));
+        }
+        if config.adblock.enabled {
+            // DNS-level filtering inside Meow's port-1053 listener: allow-listed
+            // domains (and subdomains) forward to normal upstream DNS, everything
+            // in the merged ad-block provider gets a clean NODATA response.
+            dns.insert("response-rules".to_owned(), json!([
+                { "match": format!("rule-set:{}", crate::adblock::ALLOW_PROVIDER), "action": "forward" },
+                { "match": format!("rule-set:{}", crate::adblock::BLOCK_PROVIDER), "action": "nodata" },
+            ]));
         }
     }
     root.insert("dns".to_owned(), Value::Object(dns));
@@ -232,8 +243,8 @@ fn to_document(config: &AppConfig) -> Value {
         }));
     }
     root.insert("proxy-groups".to_owned(), Value::Array(groups));
-    if !config.rule_providers.is_empty() {
-        let providers = config.rule_providers.iter().map(|(key, provider)| {
+    if !config.rule_providers.is_empty() || config.adblock.enabled {
+        let mut providers: Map<String, Value> = config.rule_providers.iter().map(|(key, provider)| {
             (key.clone(), json!({
                 "type": provider.kind,
                 "behavior": provider.behavior.as_str(),
@@ -242,7 +253,15 @@ fn to_document(config: &AppConfig) -> Value {
                 "path": provider.path,
                 "interval": provider.interval,
             }))
-        }).collect::<Map<_, _>>();
+        }).collect();
+        if config.adblock.enabled {
+            providers.insert(crate::adblock::BLOCK_PROVIDER.to_owned(), json!({
+                "type": "file", "behavior": "domain", "format": "mrs", "path": crate::adblock::BLOCK_REL_PATH,
+            }));
+            providers.insert(crate::adblock::ALLOW_PROVIDER.to_owned(), json!({
+                "type": "file", "behavior": "domain", "format": "mrs", "path": crate::adblock::ALLOW_REL_PATH,
+            }));
+        }
         root.insert("rule-providers".to_owned(), Value::Object(providers));
     }
     root.insert(
@@ -270,6 +289,22 @@ fn url_encode_query_value(value: &str) -> String {
         }
     }
     out
+}
+
+/// Attach proxy routing tag to a DNS entry (`?proxy=` for DoH URLs, `#PROXY` for plain/DoT).
+pub fn tunnel_nameserver_entry(entry: &str, tag_encoded: &str) -> String {
+    if entry.starts_with("https://") || entry.starts_with("http://") {
+        if entry.contains("proxy=") {
+            return entry.to_owned();
+        }
+        let sep = if entry.contains('?') { '&' } else { '?' };
+        format!("{entry}{sep}proxy={tag_encoded}")
+    } else if entry.starts_with("tls://") {
+        format!("{entry}#{tag_encoded}")
+    } else {
+        let base = entry.split('#').next().unwrap_or(entry);
+        format!("{base}#{tag_encoded}")
+    }
 }
 
 /// Pick an existing proxy or group to carry tunneled DoH requests via Meow tags.
@@ -505,6 +540,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn adblock_enabled_adds_local_file_providers_and_dns_response_rules() {
+        let mut config = AppConfig::example();
+        assert!(config.dns.enabled, "example config uses built-in DNS");
+        let off_doc: Value = serde_json::from_str(&MeowBackend.render(&config).unwrap()).unwrap();
+        assert!(off_doc["dns"].get("response-rules").is_none());
+        assert!(off_doc["rule-providers"].as_object().map(|m| !m.contains_key(crate::adblock::BLOCK_PROVIDER)).unwrap_or(true));
+
+        config.adblock.enabled = true;
+        config.adblock.extra_lists = vec!["doh".to_owned()];
+        let doc: Value = serde_json::from_str(&MeowBackend.render(&config).unwrap()).unwrap();
+        let rr = doc["dns"]["response-rules"].as_array().expect("response-rules array");
+        assert_eq!(rr.len(), 2);
+        assert_eq!(rr[0]["action"], "forward", "allow provider must forward before block rule");
+        assert_eq!(rr[1]["action"], "nodata");
+        assert_eq!(doc["rule-providers"][crate::adblock::BLOCK_PROVIDER]["type"], "file");
+        assert_eq!(doc["rule-providers"][crate::adblock::BLOCK_PROVIDER]["format"], "mrs");
+        assert_eq!(doc["rule-providers"][crate::adblock::ALLOW_PROVIDER]["path"], crate::adblock::ALLOW_REL_PATH);
+        // Final MATCH rule untouched by adblock DNS rules.
+        let rules = doc["rules"].as_array().unwrap();
+        assert!(rules.last().unwrap().as_str().unwrap().starts_with("MATCH,"));
+    }
+
+    #[test]
+    fn adblock_requires_dns_enabled_in_validation() {
+        let mut config = AppConfig::example();
+        config.dns.enabled = false;
+        config.adblock.enabled = true;
+        assert!(MeowBackend.render(&config).is_err());
+    }
+
+    #[test]
     fn example_renders_expected_meow_shape() {
         let yaml = MeowBackend.render(&AppConfig::example()).unwrap();
         let document: serde_json::Value = serde_json::from_str(&yaml).unwrap();
@@ -565,8 +631,7 @@ mod tests {
         assert_eq!(doc["dns"]["respect-rules"], true);
         assert_eq!(doc["dns"]["default-nameserver"][0], "1.1.1.1");
         assert_eq!(doc["dns"]["proxy-server-nameserver"][1], "8.8.8.8");
-        let ns = doc["dns"]["nameserver"].as_array().unwrap();
-        assert!(ns.iter().all(|v| v.as_str().unwrap().starts_with("https://") && v.as_str().unwrap().ends_with("?proxy=Proxy") && !v.as_str().unwrap().contains('#')));
+        assert_eq!(doc["dns"]["nameserver"], json!([format!("1.1.1.1#{}", dns_tunnel_target(&config)), format!("8.8.8.8#{}", dns_tunnel_target(&config))]));
         assert_eq!(doc["global-client-fingerprint"], "random");
         assert_eq!(doc["proxies"][0]["client-fingerprint"], "random");
         assert!(doc["proxies"][1].get("client-fingerprint").is_none(), "trojan rejects client-fingerprint key in meow");
@@ -589,9 +654,16 @@ mod tests {
         assert_eq!(doc["sniffer"]["override-destination"], false);
         assert_eq!(doc["sniffer"]["sniff"]["TLS"]["ports"][0], 443);
         let tag = dns_tunnel_target(&config);
+        // Default user list is plain IPs 1.1.1.1 / 8.8.8.8 -> rendered with #TAG proxy routing.
+        assert_eq!(doc["dns"]["nameserver"], json!([format!("1.1.1.1#{tag}"), format!("8.8.8.8#{tag}")]));
+        // DoH URLs in user priority list get ?proxy=<tag> in the user's order.
+        config.dns.nameserver = vec!["https://dns.example/dns-query".into(), "https://1.1.1.1/dns-query".into()];
+        let rendered2 = MeowBackend.render(&config).unwrap();
+        let doc2: Value = serde_json::from_str(&rendered2).unwrap();
         let expected_suffix = format!("?proxy={}", url_encode_query_value(&tag));
-        assert!(doc["dns"]["nameserver"].as_array().unwrap().iter()
-            .all(|v| v.as_str().unwrap().ends_with(&expected_suffix)));
+        let ns2 = doc2["dns"]["nameserver"].as_array().unwrap();
+        assert_eq!(ns2[0].as_str().unwrap(), format!("https://dns.example/dns-query{expected_suffix}"));
+        assert_eq!(ns2[1].as_str().unwrap(), format!("https://1.1.1.1/dns-query{expected_suffix}"));
     }
 
     #[test]

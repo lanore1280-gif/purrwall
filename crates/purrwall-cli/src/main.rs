@@ -19,6 +19,7 @@ USAGE:\n\
     purrwall service <start|stop|restart>\n\
     purrwall gateway <apply|stop|disable|boot-guard|hotplug> [config.json]
     purrwall update auto-check
+    purrwall adblock ensure
     purrwall awg <sync|down> [config.json]
     purrwall migrate-netshift <uci> <netshift-state-dir> [--output config.json]\n\
     purrwall example\n\
@@ -102,6 +103,7 @@ fn run() -> Result<()> {
             let path = arguments.next().map(PathBuf::from).unwrap_or_else(|| settings.config_path.clone().into());
             ensure_no_arguments(arguments)?;
             let config = read_config(&path)?;
+            purrwall_controller::adblock::ensure_files(&settings, &config.adblock, true).map_err(Error::Message)?;
             let store = open_store(&settings)?;
             let mut runtime = ProcdMeowRuntime::new(&settings, &config)?;
             let report = store.apply(&config, &mut runtime)?;
@@ -217,12 +219,81 @@ fn run() -> Result<()> {
             let engine = purrwall_controller::UpdateEngine::new(settings.clone(), purrwall_controller::updates::UpdatePaths::from_service(&settings));
             let checked = engine.auto_check()?;
             println!("OK: auto-check {}", if checked { "performed" } else { "skipped (disabled or already done within 24h)" });
+            match purrwall_controller::adblock::auto_tick(&settings) {
+                Ok(true) => println!("OK: adblock lists refreshed"),
+                Ok(false) => {}
+                Err(error) => eprintln!("WARNING: adblock auto-tick failed: {error}"),
+            }
+        }
+        "apply-worker" => {
+            ensure_no_arguments(arguments)?;
+            let settings = read_settings()?;
+            purrwall_controller::rpc::run_apply_worker(settings).map_err(Error::Message)?;
+        }
+        "doh-serve" => {
+            ensure_no_arguments(arguments)?;
+            let settings = read_settings()?;
+            purrwall_controller::doh::doh_serve(&settings).map_err(Error::Message)?;
+        }
+        "doh-profile-cgi" => {
+            ensure_no_arguments(arguments)?;
+            let settings = read_settings()?;
+            purrwall_controller::doh::doh_profile_cgi_main(&settings);
+        }
+        "doh-cgi" => {
+            ensure_no_arguments(arguments)?;
+            let settings = read_settings()?;
+            purrwall_controller::doh::doh_cgi_main(&settings);
+        }
+        "doh-sync" => {
+            ensure_no_arguments(arguments)?;
+            let settings = read_settings()?;
+            let config = read_config(Path::new(&settings.config_path))?;
+            purrwall_controller::doh::sync_doh_service(&settings, &config.doh).map_err(Error::Message)?;
+        }
+        "doh-refresh" => {
+            ensure_no_arguments(arguments)?;
+            let settings = read_settings()?;
+            purrwall_controller::doh::refresh_doh_on_wan_change(&settings).map_err(Error::Message)?;
+        }
+        "smartdns-serve" => {
+            ensure_no_arguments(arguments)?;
+            let settings = read_settings()?;
+            purrwall_controller::smartdns::serve(&settings).map_err(Error::Message)?;
+        }
+        "smartdns-ensure" => {
+            ensure_no_arguments(arguments)?;
+            let settings = read_settings()?;
+            let count = purrwall_controller::smartdns::refresh(&settings).map_err(Error::Message)?;
+            purrwall_controller::smartdns::ensure_running(&settings).map_err(Error::Message)?;
+            println!("OK: SmartDNS relay running, {count} community domain patterns");
+        }
+        "dns-priority-daemon" => {
+            ensure_no_arguments(arguments)?;
+            let settings = read_settings()?;
+            purrwall_controller::dns_priority::run_dns_priority_daemon(&settings).map_err(Error::Message)?;
+        }
+        "adblock-stats-daemon" => {
+            let iface = arguments.next().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "br-lan".to_owned());
+            ensure_no_arguments(arguments)?;
+            let settings = read_settings()?;
+            purrwall_controller::adblock_stats::run_stats_daemon(&settings, &iface).map_err(Error::Message)?;
+        }
+        "adblock" => {
+            let action = required_path(arguments.next(), "adblock requires ensure")?;
+            ensure_no_arguments(arguments)?;
+            if action.to_str() != Some("ensure") {
+                return Err(Error::Message("unknown adblock action (expected ensure)".to_owned()));
+            }
+            let settings = read_settings()?;
+            purrwall_controller::adblock::ensure_for_service(&settings).map_err(Error::Message)?;
+            println!("OK: adblock files ready");
         }
         "rpc" => {
             let method = required_path(arguments.next(), "rpc requires a fixed method name")?;
             ensure_no_arguments(arguments)?;
             let method = method.to_str().ok_or_else(|| Error::Message("RPC method must be UTF-8".to_owned()))?;
-            if !matches!(method, "snapshot" | "service" | "set_service_flags" | "traffic" | "delete_proxy" | "select_proxy" | "test_proxy" | "test_group" | "update_settings" | "update_dns" | "save_rule" | "delete_rule" | "move_rule" | "save_user_list" | "delete_user_list" | "move_user_list" | "save" | "apply" | "revert" | "validate" | "diagnostics" | "import_proxy" | "save_subscription" | "delete_subscription" | "import_amneziawg" | "delete_amneziawg" | "check_updates" | "update_meow" | "update_purrwall") {
+            if !matches!(method, "snapshot" | "service" | "set_service_flags" | "traffic" | "delete_proxy" | "select_proxy" | "test_proxy" | "test_group" | "update_settings" | "update_dns" | "save_rule" | "delete_rule" | "move_rule" | "save_user_list" | "delete_user_list" | "move_user_list" | "save" | "apply" | "revert" | "validate" | "diagnostics" | "import_proxy" | "save_subscription" | "delete_subscription" | "import_amneziawg" | "delete_amneziawg" | "check_updates" | "update_meow" | "update_purrwall" | "update_adblock" | "adblock_refresh" | "adblock_check" | "set_doh" | "amnezia_premium_login" | "amnezia_premium_catalog" | "amnezia_premium_import" | "amnezia_premium_revoke" | "amnezia_premium_switch" | "amnezia_premium_clear" | "dns_probe") {
                 return Err(Error::Message("unknown RPC method".to_owned()));
             }
             let mut input = Vec::new();
@@ -235,6 +306,13 @@ fn run() -> Result<()> {
             ensure_no_arguments(arguments)?;
             let settings = read_settings()?;
             purrwall_controller::run_update_worker(settings, kind_str)?;
+        }
+        "adblock-worker" => {
+            let flag = required_path(arguments.next(), "adblock-worker requires 0 or 1")?;
+            let force = flag.to_str() == Some("1");
+            ensure_no_arguments(arguments)?;
+            let settings = read_settings()?;
+            purrwall_controller::run_adblock_worker(settings, force).map_err(Error::Message)?;
         }
         "awg" => {
             let action = required_path(arguments.next(), "awg requires sync or down")?;

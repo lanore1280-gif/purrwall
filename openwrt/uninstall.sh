@@ -40,6 +40,7 @@ if [ -f /etc/crontabs/root ] && grep -q "purrwall-update-check" /etc/crontabs/ro
 fi
 
 rm -f \
+    /usr/libexec/purrwall/curl \
     /usr/bin/purrwall \
     /etc/init.d/purrwall \
     /etc/init.d/purrwall-firewall \

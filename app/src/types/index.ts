@@ -160,6 +160,72 @@ export interface SubscriptionItem {
   proxy: string | null
 }
 
+export interface AdblockCatalogItem {
+  id: string
+  label: string
+  description: string
+}
+
+export interface AdblockSourceStat {
+  id: string
+  label: string
+  count: number
+  version: string
+  updatedAt: number
+}
+
+export interface AdblockJobState {
+  running: boolean
+  done: boolean
+  percent: number
+  stage: string
+  error: string | null
+}
+
+export interface AdblockStats {
+  last1h: number
+  last24h: number
+  week: number
+  topDevices: { ip: string; name: string; count: number }[]
+}
+
+export interface AdblockState {
+  stats?: AdblockStats
+  enabled: boolean
+  list: string
+  extraLists: string[]
+  autoUpdate: boolean
+  allowDomainsText: string
+  blockDomainsText: string
+  applied: boolean
+  count: number
+  allowCount: number
+  updatedAt: number
+  sources: AdblockSourceStat[]
+  presets: AdblockCatalogItem[]
+  extraCatalog: AdblockCatalogItem[]
+  availMemKb: number
+  lastWarning: string
+  job?: AdblockJobState | null
+}
+
+export interface AdblockInput {
+  enabled: boolean
+  list: string
+  extraLists: string[]
+  autoUpdate: boolean
+  allowDomains: string[] | string
+  blockDomains: string[] | string
+}
+
+export interface AdblockCheckResult {
+  domain: string
+  state: 'blocked' | 'allowed' | 'clean' | 'off' | 'invalid'
+  message: string
+  source?: string
+  by?: string
+}
+
 export interface AppSnapshot {
   revision: number
   updatedAt: string
@@ -191,8 +257,57 @@ export interface AppSnapshot {
   updateJob?: UpdateJobState | null
   router: RouterStats
   dns: DnsSettings
+  adblock: AdblockState
+  doh: DohState
   subscriptions: SubscriptionItem[]
   amneziawg: AmneziaWgItem[]
+  amneziaPremium?: AmneziaPremiumState
+  applyJob?: AdblockJobState | null
+  dnsPriority?: {
+    running?: boolean
+    total?: number
+    reachable?: boolean
+    activeIndex?: number | null
+    activeServer?: string | null
+    failover?: boolean
+    pingMs?: number | null
+    lastError?: string | null
+    updatedEpoch?: number
+  }
+}
+
+export interface DohActivityState {
+  queriesTotal: number
+  okQueries: number
+  lastQueryEpoch: number
+  secondsSinceLast: number | null
+  lastClientIp: string
+  lastDomain: string
+  activeNow: boolean
+}
+
+export interface DohState {
+  enabled: boolean
+  clientIp?: string
+  clientHostKind?: 'private' | 'public' | 'hostname' | 'empty'
+  customServerUrl?: string
+  lanIp?: string
+  wanIp?: string
+  wanGateway?: string
+  doubleNat?: boolean
+  warnings?: string[]
+  activity?: DohActivityState
+  httpPort: number
+  httpsPort: number
+  serverUrl: string
+  lanServerUrl?: string
+  httpServerUrl: string
+  profileUrl: string
+  httpsProfileUrl?: string
+  serverAddresses?: string[]
+  lanProfileUrl?: string
+  caUrl: string
+  running: boolean
 }
 
 export interface AmneziaWgItem {
@@ -209,6 +324,46 @@ export interface AmneziaWgItem {
 export interface MutationResult {
   message: string
   snapshot: AppSnapshot
+  premiumCatalogLoaded?: boolean
+  premiumSwitched?: boolean
+  premiumSwitchedInstant?: boolean
+  profileName?: string
+  dnsProbe?: { server: string; ok: boolean; pingMs: number | null }[]
+}
+
+export interface AmneziaPremiumCountry {
+  code: string
+  name: string
+  protocols?: string[] | null
+}
+
+export interface AmneziaPremiumIssuedConfig {
+  countryCode: string
+  lastDownloaded: string
+  portalUpdatedAt: string
+  sourceType: string
+}
+
+export interface AmneziaPremiumManaged {
+  countryCode: string
+  profileName: string
+  interfaceName: string
+  lastDownloaded: string
+  portalOwnedSlot: boolean
+}
+
+export interface AmneziaPremiumState {
+  managed?: AmneziaPremiumManaged | null
+  storedKey: boolean
+  hasCatalog: boolean
+  planName: string
+  subscriptionEndDate: string
+  activeDeviceCount: number
+  maxDeviceCount: number
+  countries: AmneziaPremiumCountry[]
+  issuedConfigs?: AmneziaPremiumIssuedConfig[] | null
+  mirrorUrl: string
+  updatedEpoch: number
 }
 
 export interface PurrwallApi {

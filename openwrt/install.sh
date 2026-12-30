@@ -16,6 +16,7 @@ managed_files="
 /etc/config/purrwall
 /etc/init.d/purrwall
 /etc/init.d/purrwall-firewall
+/etc/init.d/purrwall-doh
 /etc/init.d/purrwall-watchdog
 /etc/hotplug.d/iface/95-purrwall
 /usr/bin/purrwall
@@ -340,7 +341,12 @@ fi
 mkdir -p /etc/config /usr/bin /usr/libexec/rpcd /usr/share/rpcd/acl.d /usr/share/luci/menu.d /www/luci-static/resources/view/purrwall /etc/purrwall /etc/hotplug.d/iface
 cp "$WORK/purrwall" /usr/bin/purrwall
 chmod 755 /usr/bin/purrwall
-for path in /etc/init.d/purrwall /etc/init.d/purrwall-firewall /etc/init.d/purrwall-watchdog /usr/libexec/rpcd/purrwall /usr/libexec/purrwall-watchdog.sh /etc/hotplug.d/iface/95-purrwall; do
+mkdir -p /usr/libexec/purrwall
+if [ -f "$HERE/curl" ]; then
+    cp "$HERE/curl" /usr/libexec/purrwall/curl
+    chmod 755 /usr/libexec/purrwall/curl
+fi
+for path in /etc/init.d/purrwall /etc/init.d/purrwall-doh /etc/init.d/purrwall-firewall /etc/init.d/purrwall-watchdog /usr/libexec/rpcd/purrwall /usr/libexec/purrwall-watchdog.sh /etc/hotplug.d/iface/95-purrwall; do
     cp "$HERE/rootfs$path" "$path"
     chmod 755 "$path"
 done
@@ -407,6 +413,8 @@ if [ "$CURRENT_ENABLED" = "1" ]; then
         fi
     fi
 fi
+
+/usr/bin/purrwall doh-sync >/dev/null 2>&1 || true
 
 ROLLBACK=0
 echo "PurrWall installed. LuCI -> Services -> PurrWall (works with opkg and apk)."

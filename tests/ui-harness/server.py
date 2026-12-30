@@ -9,13 +9,14 @@ stateful draft/staged/active model. Never connects to the real router.
 import copy
 import json
 import sys
+import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
-VIEW_DIR = ROOT / "dist" / "purrwall-0.1.0-aarch64-rc1" / "rootfs" / "www" / "luci-static" / "resources" / "view" / "purrwall"
+VIEW_DIR = ROOT / "dist" / "purrwall-0.1.1-aarch64" / "rootfs" / "www" / "luci-static" / "resources" / "view" / "purrwall"
 SESSION = "HARNESS_SESSION_TOKEN_42"
 SECRET_URL_TOKEN = "tok_secret_9f8e7d6c5b"
 
@@ -47,7 +48,31 @@ BASE_CONFIG = {
         "flashTotalMb": 29, "flashUsedMb": 11, "flashPercent": 37.9,
         "dnsServer": "8.8.8.8", "dnsPingMs": 19.8,
     },
+    "doh": {"enabled": False, "clientIp": "", "lanIp": "192.168.1.1", "activity": {"queriesTotal": 0, "okQueries": 0, "lastQueryEpoch": 0, "secondsSinceLast": None, "lastClientIp": "", "lastDomain": "", "activeNow": False}, "httpPort": 8053, "httpsPort": 8443, "serverUrl": "https://192.168.1.1:8443/cgi-bin/dns-query", "httpServerUrl": "http://192.168.1.1:8053/cgi-bin/dns-query", "profileUrl": "http://192.168.1.1:8053/purrwall-doh.mobileconfig", "caUrl": "http://192.168.1.1:8053/purrwall-doh-ca.der", "running": False},
+    "amneziaPremium": {"storedKey": False, "hasCatalog": False, "planName": "Amnezia Premium", "subscriptionEndDate": "2027-05-23T06:00:22Z", "activeDeviceCount": 5, "maxDeviceCount": 7, "countries": [{"code": "nl", "name": "Netherlands", "protocols": ["awg"]}, {"code": "de", "name": "Germany", "protocols": ["awg"]}], "issuedConfigs": [{"countryCode": "nl", "lastDownloaded": "2026-11-23", "portalUpdatedAt": "2026-04-08", "sourceType": "country_config"}], "managed": None, "mirrorUrl": "https://storage.googleapis.com/amnezia/cp", "updatedEpoch": 0},
     "dns": {"enabled": True, "mode": "fake-ip", "listen": "0.0.0.0:1053", "fakeIpRange": "198.18.0.0/16", "nameservers": ["1.1.1.1", "8.8.8.8"]},
+    "adblock": {
+        "enabled": False, "list": "pro", "extraLists": [], "autoUpdate": True,
+        "allowDomainsText": "", "blockDomainsText": "", "applied": False, "count": 0, "allowCount": 15, "updatedAt": 0,
+        "sources": [{"id": "pro", "label": "Pro", "count": 0, "version": "", "updatedAt": 0}],
+        "presets": [
+            {"id": "light", "label": "Light", "description": "Лёгкий базовый фильтр."},
+            {"id": "multi", "label": "Multi", "description": "Сбалансированный список."},
+            {"id": "pro", "label": "Pro", "description": "Рекомендуемый уровень."},
+            {"id": "proplus", "label": "Pro++", "description": "Продвинутый уровень."},
+            {"id": "ultimate", "label": "Ultimate", "description": "Максимальный уровень."},
+        ],
+        "extraCatalog": [
+            {"id": "tif", "label": "Защита от фишинга (TIF mini)", "description": "Фишинговые домены."},
+            {"id": "doh", "label": "Чужие DoH-серверы", "description": "Внешние DoH резолверы."},
+            {"id": "android_ads", "label": "Реклама в Android-приложениях", "description": "Реклама в приложениях."},
+            {"id": "mobile_telemetry", "label": "Телеметрия смартфонов", "description": "Мобильная аналитика."},
+            {"id": "win_telemetry", "label": "Телеметрия Windows", "description": "Телеметрия ОС."},
+            {"id": "smarttv_ads", "label": "Реклама Smart TV", "description": "Реклама телевизоров."},
+            {"id": "gambling", "label": "Казино и азартные игры", "description": "Азартные сайты."},
+        ],
+        "availMemKb": 350000, "lastWarning": "", "job": None,
+    },
     "rules": [
         {"id": "rule-1", "type": "DOMAIN-SUFFIX", "value": "example.ru", "target": "VPN", "noResolve": False, "listId": None},
         {"id": "rule-2", "type": "MATCH", "value": "", "target": "DIRECT", "noResolve": False, "listId": None},
@@ -120,6 +145,67 @@ def mutate(fn, message):
 def handle_method(method, params):
     if method == "snapshot":
         return snapshot()
+    if method == "dns_probe":
+        lst = params.get("servers") or []
+        arr = [{"server": srv, "ok": True, "pingMs": 14 + idx * 6} for idx, srv in enumerate(lst)]
+        return {"message": f"Проверка DNS: отвечают {len(arr)} из {len(lst)}", "dnsProbe": arr, "snapshot": snapshot()}
+    if method == "adblock_check":
+        dom = str(params.get("domain", "")).strip().lower()
+        cfg = effective()["adblock"]
+        if " " in dom or "." not in dom or dom == "??":
+            return {"domain": dom, "state": "invalid", "message": "Введите домен без путей, например doubleclick.net"}
+        if not cfg["enabled"]:
+            return {"domain": dom, "state": "off", "message": "Блокировщик рекламы выключен"}
+        if dom.endswith("doubleclick.net"):
+            return {"domain": dom, "state": "blocked", "source": "Pro", "by": "doubleclick.net", "message": "Блокируется · Pro (doubleclick.net)"}
+        return {"domain": dom, "state": "clean", "message": "Домен не входит в активные списки блокировки"}
+    if method == "update_adblock":
+        incoming = params.get("adblock", {})
+        for key, val in incoming.items():
+            if key not in ("enabled", "list", "extraLists", "autoUpdate", "allowDomains", "blockDomains"):
+                return {"error": {"code": "INVALID_PARAMS", "message": f"unknown adblock field {key}"}}
+        def uab(c):
+            ab = c["adblock"]
+            for k, v in incoming.items():
+                if k in ("allowDomains", "blockDomains"):
+                    text = "\n".join(v) if isinstance(v, list) else str(v)
+                    ab["allowDomainsText" if k == "allowDomains" else "blockDomainsText"] = text
+                else:
+                    ab[k] = v
+        return mutate(uab, "Настройки блокировки рекламы сохранены в черновике")
+    if method == "adblock_refresh":
+        target = state["draft"] or state["active"]
+        ab = target["adblock"]
+        ab["updatedAt"] = int(time.time())
+        ab["count"] = 241832 if ab["enabled"] else 0
+        ab["applied"] = bool(ab["enabled"])
+        ab["sources"] = [{"id": ab["list"], "label": ab["list"].upper(), "count": ab["count"], "version": "2026.1230", "updatedAt": ab["updatedAt"]}]
+        state["active"] = copy.deepcopy(target)
+        state["staged"] = None
+        state["draft"] = None
+        state["revision"] += 1
+        return {"message": "Списки обновлены и применены", "snapshot": snapshot()}
+    if method == "set_doh":
+        incoming = params.get("doh") or params
+        d = state["active"]["doh"]
+        if "enabled" in incoming:
+            d["enabled"] = bool(incoming["enabled"])
+        if "httpPort" in incoming:
+            d["httpPort"] = int(incoming["httpPort"])
+        if "httpsPort" in incoming:
+            d["httpsPort"] = int(incoming["httpsPort"])
+        if "clientIp" in incoming:
+            d["clientIp"] = str(incoming["clientIp"])
+        if "serverUrl" in incoming:
+            d["customServerUrl"] = str(incoming["serverUrl"])
+        host = d.get("clientIp") or "192.168.1.1"
+        d["serverUrl"] = d.get("customServerUrl") or f"https://{host}:{d['httpsPort']}/cgi-bin/dns-query"
+        d["lanServerUrl"] = f"https://{d.get('lanIp') or '192.168.1.1'}:{d['httpsPort']}/cgi-bin/dns-query"
+        d["running"] = d["enabled"]
+        state["draft"] = None
+        state["staged"] = None
+        state["revision"] += 1
+        return {"message": "DoH обновлён", "snapshot": snapshot()}
     if method == "update_settings":
         incoming = params.get("settings", {})
         if incoming.get("fixMtu") and not (576 <= int(incoming.get("mtu", 0)) <= 1500):
@@ -150,6 +236,53 @@ def handle_method(method, params):
                 c["groups"].append(g)
             g["proxies"].append(name)
         return mutate(add_awg, f"AmneziaWG регион {name} добавлен в черновик")
+    if method == "amnezia_premium_login":
+        d = effective()["amneziaPremium"]
+        d["storedKey"] = True
+        d["hasCatalog"] = True
+        d["activeDeviceCount"] = 6
+        r = snapshot()
+        return {"message": "Подписка активна", "snapshot": r}
+    if method == "amnezia_premium_catalog":
+        return {"message": "Данные подписки обновлены", "snapshot": snapshot()}
+    if method == "amnezia_premium_import":
+        code = str(params.get("countryCode", "nl")).upper()
+        def add_p(c):
+            c["amneziawg"].append({"id": f"{code}-P", "name": f"{code}-P", "interfaceName": code, "server": "awg.example", "port": 51820, "countryCode": code, "mtu": 1280, "hasObfuscation": True})
+        return mutate(add_p, f"Регион {code} добавлен")
+    if method == "amnezia_premium_clear":
+        d = effective()["amneziaPremium"]
+        d["storedKey"] = False
+        d["hasCatalog"] = False
+        d["countries"] = []
+        d["issuedConfigs"] = []
+        d["managed"] = None
+        r = snapshot()
+        return {"message": "Подписка удалена с роутера", "snapshot": r}
+    if method == "amnezia_premium_switch":
+        code_raw = str(params.get("countryCode", "in"))
+        code = code_raw.lower()
+        prev = effective()["amneziaPremium"].get("managed") or {}
+        profile_name = prev.get("profileName") or f"Premium-{code[:2].upper()}"
+        iface = prev.get("interfaceName") or code[:2].upper()
+
+        def sw(c):
+            c["amneziawg"] = [a for a in c["amneziawg"] if a["name"] != profile_name]
+            c["amneziawg"].append({"id": profile_name, "name": profile_name, "interfaceName": iface, "server": "awg.example", "port": 51820, "countryCode": code.upper(), "mtu": 1280, "hasObfuscation": True})
+            g = next((g for g in c["groups"] if g["name"] == "VPN"), None)
+            if g is None:
+                g = {"id": "group-vpn", "name": "VPN", "kind": "select", "active": profile_name, "proxies": []}
+                c["groups"].append(g)
+            if profile_name not in g["proxies"]:
+                g["proxies"].append(profile_name)
+            g["active"] = profile_name
+        r = mutate(sw, f"Регион {code.upper()} переключён")
+        snap = r["snapshot"]
+        d = snap["amneziaPremium"]
+        d["managed"] = {"countryCode": code, "profileName": profile_name, "interfaceName": iface, "lastDownloaded": "2026-12-30", "portalOwnedSlot": True}
+        return {"message": "Регион переключён", "premiumSwitched": True, "profileName": profile_name, "snapshot": snap}
+    if method == "amnezia_premium_revoke":
+        return {"message": "Слот освобождён", "snapshot": snapshot()}
     if method == "delete_amneziawg":
         name = params.get("name", "")
 
@@ -343,10 +476,22 @@ def handle_method(method, params):
         return {"message": "Сохранено без применения", "snapshot": snapshot()}
     if method == "apply":
         state["active"] = copy.deepcopy(effective())
+        ab = state["active"]["adblock"]
+        ab["applied"] = bool(ab["enabled"])
+        if ab["enabled"] and not ab["count"]:
+            ab["count"] = 241832
+            ab["sources"] = [{"id": ab["list"], "label": ab["list"].upper(), "count": ab["count"], "version": "2026.1230", "updatedAt": int(time.time())}]
         state["staged"] = None
         state["draft"] = None
         state["revision"] += 1
         return {"message": "Изменения применены", "snapshot": snapshot()}
+    if method == "update_dns":
+        inp = params.get("dns", {})
+        def udns(c):
+            for k, v in inp.items():
+                if k in ("enabled", "mode", "listen", "fakeIpRange", "nameservers"):
+                    c["dns"][k] = v
+        return mutate(udns, "DNS сохранён")
     if method == "revert":
         had = state["draft"] is not None
         state["draft"] = None
@@ -460,6 +605,8 @@ class Handler(BaseHTTPRequestHandler):
                 "proxies": [p["name"] for p in effective()["proxies"]],
                 "settings": effective()["settings"],
                 "userLists": effective().get("userLists", []),
+                "adblock": effective()["adblock"],
+                "active_adblock": state["active"]["adblock"],
                 "active_subscriptions": state["active"]["subscriptions"],
                 "dirty": state["draft"] is not None,
             }, ensure_ascii=False))

@@ -88,20 +88,13 @@ assert Path("/www/luci-static/resources/view/purrwall/assets/app.js").stat().st_
 
 acl = json.loads(Path("/usr/share/rpcd/acl.d/luci-app-purrwall.json").read_text())
 read_ubus = acl["luci-app-purrwall"]["read"]["ubus"]
-assert set(read_ubus) == {"purrwall"} and read_ubus["purrwall"] == ["snapshot"]
+assert set(read_ubus) == {"purrwall"} and read_ubus["purrwall"] == ["snapshot", "traffic", "adblock_check"]
 for section in acl["luci-app-purrwall"].values():
     if isinstance(section, dict):
         assert "file" not in section and "uci" not in section, section
 
 plugin_list = json.loads(run(["/usr/libexec/rpcd/purrwall", "list"]).stdout)
-expected_methods = {
-    "snapshot", "service", "select_proxy", "test_proxy", "test_group",
-    "update_settings", "update_dns", "save_rule", "delete_rule", "move_rule",
-    "save_user_list", "delete_user_list", "move_user_list",
-    "save", "apply", "revert", "validate", "diagnostics",
-    "import_proxy", "save_subscription", "delete_subscription", "import_amneziawg", "delete_amneziawg",
-    "check_updates", "update_meow", "update_purrwall",
-}
+expected_methods = set("""snapshot service set_service_flags traffic delete_proxy select_proxy test_proxy test_group update_settings update_dns save_rule delete_rule move_rule save_user_list delete_user_list move_user_list save apply revert validate diagnostics import_proxy save_subscription delete_subscription import_amneziawg delete_amneziawg check_updates update_meow update_purrwall update_adblock adblock_refresh adblock_check set_doh amnezia_premium_login amnezia_premium_catalog amnezia_premium_import amnezia_premium_revoke amnezia_premium_switch amnezia_premium_clear dns_probe""".split())
 assert set(plugin_list) == expected_methods, set(plugin_list) ^ expected_methods
 
 snap = run(["/usr/libexec/rpcd/purrwall", "call", "snapshot"], input_text="{}")

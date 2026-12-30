@@ -4,7 +4,7 @@
 
 REPO="https://github.com/lanore1280-gif/purrwall"
 API_LATEST="https://api.github.com/repos/lanore1280-gif/purrwall/releases/latest"
-FALLBACK_ASSET="purrwall-0.1.0-aarch64-rc1.tar.gz"
+FALLBACK_ASSET="purrwall-0.1.1-aarch64.tar.gz"
 ASSET_NAME="$FALLBACK_ASSET"
 SHA_ASSET="$ASSET_NAME.sha256"
 PKG_PATH="/tmp/$ASSET_NAME"

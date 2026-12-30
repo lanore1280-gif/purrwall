@@ -52,6 +52,8 @@ start_service() {
         if [ "${PURRWALL_APPLY:-0}" != "1" ]; then
             /usr/bin/purrwall gateway apply "$config_path" >/dev/null 2>&1 || true
         fi
+        # Rebuild RAM-resident adblock domain lists after reboot if Meow config uses them.
+        /usr/bin/purrwall adblock ensure >/dev/null 2>&1 || true
         if /usr/bin/purrwall awg sync "$config_path" >/dev/null 2>&1 && "$meow_path" -d "$working_dir" -f "$current_config" -t >/dev/null 2>&1; then
             ready=1
             break
@@ -67,6 +69,25 @@ start_service() {
     procd_set_param stdout 1
     procd_set_param stderr 1
     procd_close_instance
+
+    local lan_device
+    lan_device="$(uci -q get network.lan.device 2>/dev/null || echo br-lan)"
+    procd_open_instance
+    procd_set_param command /usr/bin/purrwall adblock-stats-daemon "${lan_device:-br-lan}"
+    procd_set_param respawn 3600 5 5
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_close_instance
+
+    # Independent DNS priority/failover loop (own procd instance so socket waits never stall adblock stats).
+    procd_open_instance
+    procd_set_param command /usr/bin/purrwall dns-priority-daemon
+    procd_set_param respawn 3600 5 5
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_close_instance
+
+    /usr/bin/purrwall doh-sync >/dev/null 2>&1 || true
 
     return 0
 }

@@ -1,4 +1,4 @@
-# Пакет OpenWrt для PurrWall (`0.1.0-rc1`)
+# Пакет OpenWrt для PurrWall (`0.1.1`)
 
 Архитектура бандла: **aarch64**. Поддерживаются **OpenWrt 23.05 и 24.10 (opkg)** и **OpenWrt 25.12+ (apk)**.
 
@@ -19,7 +19,7 @@
 4. Копирует бинарник `meow` в `/usr/bin/meow` с правами `0755` **только если `/usr/bin/meow` ещё не существует или не исполняемый**. Существующий системный Meow никогда не перезаписывается — обновления Meow выполняются отдельно.
 5. Модули ядра в архив **не вшиваются**. Проверяет `kmod-nft-tproxy`, `kmod-nft-socket`, `kmod-amneziawg` и `amneziawg-tools` (через `/proc/modules`, `/lib/modules/*`, `modprobe` и статус в `apk`/`opkg`; для `awg` — также `command -v`). Недостающие пакеты автоматически ставит через системный менеджер (`apk update` + `apk add <pkg>` на OpenWrt 25.12+, `opkg update` + `opkg install <pkg>` на 23.05/24.10). Каждый пакет ставится по отдельности, чтобы отсутствие `kmod-amneziawg` в стандартном репозитории OpenWrt не мешало поставить TPROXY-модули. Если пакета нет в репозитории или установка пакета упала — выводится понятный WARNING на stderr, но `install.sh` **не прерывается**. Автоустановленные системные kmod-пакеты при откате не удаляются (это штатные зависимости ОС).
 6. Нормализует и строго валидирует UCI `/etc/config/purrwall` (неизвестные опции отклоняются с откатом).
-7. Копирует init-скрипты `purrwall` и `purrwall-firewall`, rpcd-плагин (23 метода), ACL, меню LuCI, `main.js` и ассеты (включая `logo.png` 16,3 КБ) и hotplug-скрипт `/etc/hotplug.d/iface/95-purrwall` (0755).
+7. Копирует init-скрипты `purrwall` и `purrwall-firewall`, rpcd-плагин (40 методов), ACL, меню LuCI, `main.js` и ассеты (включая `logo.png` 16,3 КБ) и hotplug-скрипт `/etc/hotplug.d/iface/95-purrwall` (0755).
 8. При первой установке создаёт `/etc/purrwall/config.json` (0600). При обновлении существующие `config.json` и UCI сохраняются.
 9. Включает rc-симлинки (при чистой установке UCI `enabled=1` и служба сразу стартует в безопасном режиме `MATCH → DIRECT`), добавляет идемпотентную строку проверки обновлений в `/etc/crontabs/root` (`23 * * * * ... # purrwall-update-check` — почасовой лёгкий тик, проверка наличия не чаще 24 ч, а автоматическая установка выполняется только при включённых отдельных переключателях автообновления Meow и PurrWall) и перезапускает `rpcd` с ожиданием регистрации объекта `purrwall` в `ubus` (при неудаче — полный откат).
 
@@ -44,3 +44,11 @@ bash openwrt/build-bundle.sh            # собирает UI+lint, ARM64 musl p
 bash tests/package-lifecycle/run.sh     # в Docker (Alpine + реальный nftables): кейсы A–E + D2 (opkg-only)
 ```
 Скрипт пакета тестируется на Linux x86_64 бинарях (в тестовом контейнере подменяются только исполняемые файлы архитектуры; все `install.sh`/`uninstall.sh`/init/rpcd/UCI/nft-операции исполняются настоящие). Реальный `procd`/`rpcd`/`netifd` на железе — отдельный on-device этап.
+
+
+## Amnezia Premium keys and DoH service (package notes)
+
+- `/usr/libexec/purrwall/curl` — bundled static aarch64-musl curl 8.24.0 (SHA-256 checked at build time). Used for Amnezia API gateway requests (`https://gw.amnezia.org/v1/...`): encrypted `key_payload`/`api_payload` envelope is piped via stdin (`--data-binary @-`), sent through Meow's local HTTP proxy (`general.mixed_port`, default `127.0.0.1:7890`) so it exits inside the VPN tunnel (direct WAN may be intercepted/reset by ISP), with one direct retry if the proxy port is unreachable. Decrypted `api_key` never appears in argv.
+- `/etc/init.d/purrwall` also runs the `dns-priority-daemon` procd instance (`purrwall dns-priority-daemon`): every ~10s it probes `dns.nameserver` top-to-bottom and applies the first reachable server to Meow via `PATCH /configs` without restarting Meow.
+- `/etc/purrwall/amnezia-premium.key` — stored subscription `vpn://` key (`0600`); removed manually on uninstall of config only if user deletes it. Public UCI/manager docs never print it.
+- `/etc/init.d/purrwall-doh` — standalone procd `uhttpd` instance for DoH (HTTP 8053 / HTTPS 8443 by default). `doh-sync` opens TCP port in `wan` and redirects external TCP `443` to the DoH HTTPS port while DoH is enabled, and cleans both rules when disabled.

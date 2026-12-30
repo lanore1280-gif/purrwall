@@ -2,9 +2,12 @@
 //!
 //! This crate deliberately performs no network, process or firewall operations.
 
+pub mod adblock;
 pub mod amneziawg;
 pub mod backend;
 pub mod config;
+pub mod doh;
+pub mod doh_cert;
 pub mod links;
 pub mod migrate;
 pub mod error;

@@ -18,11 +18,12 @@
 
 ---
 
-> **Status:** `0.1.0-rc1` (Release Candidate 1) · **ARM64 (`aarch64`, musl)** architecture  
+> **Status:** `0.1.1` (stable release) · **ARM64 (`aarch64`, musl)** architecture  
 > Supports both OpenWrt package managers — **`opkg`** (23.05 / 24.10) and **`apk`** (25.12+).
 
 ## Contents
 
+- [What's new in 0.1.1](#whats-new-in-011)
 - [Features](#features)
 - [Screenshots](#screenshots)
 - [Install from release](#install-from-release)
@@ -31,11 +32,21 @@
 - [Build from source](#build-from-source)
 - [Privacy and architecture](#privacy-and-architecture)
 
+## What's new in 0.1.1
+
+- **Amnezia Premium `vpn://` subscription keys via the official gateway**: replaces the web cabinet with AmneziaVPN's native in-app protocol (RSA-4096 + AES-256-CBC envelope to `v1/account_info`, `v1/native_config`, `v1/revoke_native_config`). Requests use the bundled static `curl` via Meow's local HTTP proxy so the ISP cannot hijack or reset gateway traffic on direct WAN. The key is entered only by the user (never auto-filled) and validation spends **0 slots**.
+- **Reliable one-click country switching**: profile and interface names always match the selected country (`Premium-XX` / `<XX>`) instead of keeping a stale name. The backend starts background apply atomically (no second browser `apply` call to time out or hit `BUSY`), `apply-worker` waits out lock contention instead of aborting, and after applying it performs a **forced PurrWall service restart** and selects the tunnel in group `VPN` — the new region passes traffic immediately without a manual restart. The manager-owned slot rotates cleanly (previous slot released, balance does not grow); user `.conf` files and official app devices are never touched.
+- **Ad-blocking section**: blocked stats for 1 hour / 24 hours / week plus the top-3 devices by blocks in one card next to the DNS ping, and an instantly updating whitelist counter.
+- **DNS-over-HTTPS section**: on/off toggle (off by default), iOS/Android configuration profile & certificate download, custom external IP field for the server address, and traffic usage indicator.
+- **Priority VPN DNS**: list with **+ Add**, **↑ / ↓** priority arrows and **Check ping**; `dns-priority-daemon` fails over to the next reachable server and returns to the highest-priority one without restarting Meow.
+- **UI and stability**: contrast and overlap fixes, removed duplicate ping and redundant panels, country/service pills, and `rpcd` wrapper + ACL synced to exactly 40 methods.
+
 ## Features
 
 - **Native AmneziaWG in the Linux kernel via netifd/UCI**
   - Profiles are created as standard OpenWrt interfaces (`proto amneziawg`) and appear in **LuCI → Network → Interfaces**.
   - Import from `.conf` files, raw configuration text, or `vpn://` links, including AmneziaWG 3.1 parameters.
+  - **Amnezia Premium subscription keys (`vpn://`)**: the subscription key is **entered by the user** (the input field is never auto-filled from the stored key). Validating or pasting it **spends 0 slots** and opens a subscription card (expiry date, slot counter `X of 7`, AmneziaWG country list). Country switching is **one click on a country pill** (with name search): the manager issues and adds the selected country, activates its tunnel in group `VPN` right after the background apply finishes, and **automatically releases the previous managed tunnel's slot** so slots never accumulate (e.g. Netherlands → India → any other, endlessly). Clicking the already-active country switches the Meow selector instantly without a restart. The **Remove subscription** button deletes the key and cached catalog from the router without revoking anything on the gateway. **Strict boundary**: the switcher only overwrites and auto-releases **its own single tracked profile** (badged «Подписка», slot marked manager-owned with a `lastDownloaded` guard). **Your manual `.conf` files and manual downloads are never replaced, deleted, or revoked** — you add and remove them yourself with the trash icon. Explicit per-slot **Release slot** buttons are also provided. Communication uses **Amnezia's official API gateway** directly (the same protocol as the AmneziaVPN app: RSA-4096 PKCS#1 v1.5 + AES-256-CBC envelope to `v1/account_info`, `v1/native_config`, `v1/revoke_native_config`) — no web cabinet or session cookies. Requests are sent by the bundled `curl` via Meow's local HTTP proxy (`general.mixed_port`, default `127.0.0.1:7890`) so traffic exits inside the VPN tunnel (direct WAN often blocks or resets the gateway), with a single direct retry if the local Meow proxy is unreachable.
   - Instant active-tunnel switching on the Overview page through a Meow `select` group — **no service restart and no dropped connections**.
   - Targeted `network.interface.<if> up/down` calls instead of global `network reload` — netifd and Wi-Fi stay untouched when switching profiles.
 - **Policy routing and the `VPN-ROUTE` gateway**
@@ -43,14 +54,24 @@
   - Named user lists with their own target (`VPN`, `DIRECT`, `REJECT`), domains, subnets/IPs, and **community lists** (`.mrs` format).
   - Inline editing directly on the page (no modal pop-ups), plus extra direct-route lists for specific domains or game downloads.
   - The **Disable / Enable VPN** button flips the gateway immediately; behavior when disabled follows **Kill Switch** (fail-open direct or restrict list traffic).
+- **Ad blocking (DNS-level inside Meow)**
+  - New **Ad blocking** (Блокировка рекламы) section in the LuCI sidebar: runs inside Meow's built-in DNS server (port `1053`) using `response-rules` and local `file` rule-providers — no dnsmasq configuration edits and no nftables changes.
+  - Five base presets (**Light / Multi / Pro / Pro++ / Ultimate**), a phishing/malware list (TIF mini), external DoH server list, and themed lists (Android in-app ads, mobile telemetry, Windows telemetry, Smart TV ads, gambling).
+  - User allowlist and extra blocklist (subdomain-aware), a built-in safe list for OS connectivity checks and NTP, a **Check domain** tool, and per-source domain counts and list versions.
+  - Lists are downloaded by the router itself from public sources in a background worker with a progress bar (no ubus/rpcd 30s timeout) and cached in RAM (`/var/lib/purrwall/adblock`), never written to flash. **Daily auto-update** (separate toggle, on by default) refreshes providers in Meow via API **without restarting the service**. Lists are rebuilt automatically after a router reboot.
 - **Protocols and subscriptions via Meow**
   - VLESS (TCP, WebSocket, XHTTP, TLS, REALITY), Trojan, Shadowsocks, VMess, Hysteria2.
   - Share-link import (`vless://`, `ss://`, `trojan://`, `vmess://`, `hy2://`), subscriptions, `select` / `url-test` / `fallback` groups.
 - **Network compatibility and DNS** (each option is independently configurable)
   - **MTU / TCP MSS tuning** (576–1500, default 1280) in nftables plus an MTU ceiling for AmneziaWG interfaces.
-  - **DNS over the VPN tunnel** with routing-rule compliance (`respect-rules`).
+  - **Priority-ordered VPN DNS** (**DNS** section): server list with **+ Add**, **↑ / ↓ priority arrows** (top entry used first, then down the list) and a **Check ping** button (real DNS-query RTT for plain IPs, TCP handshake RTT for DoH URLs). A background `dns-priority-daemon` procd service probes the list top-to-bottom and applies the **first reachable** server in Meow via `PATCH /configs` with no Meow restart: if a server goes down it moves to the next one down the list and returns to the higher-priority server as soon as it recovers. The active server and failover state are shown above the list. Tunnel DNS honors `respect-rules` (`?proxy=…` for DoH URLs, `#…` for plain DNS/DoT).
   - **External DoH/DoT control in LAN**, **uTLS client profile** (`chrome` / `random`), **QUIC to TCP** option, and forwarded-IPv6 limiting for IPv4-only tunnels.
   - DNS modes: `fake-ip` or `redir-host`, with automatic DNS redirection for LAN clients.
+- **DNS over HTTPS (server section for iOS and Android)**
+  - Dedicated **DNS over HTTPS** section: master toggle (off by default), custom client IP/hostname or full URL override, and a live **DoH traffic indicator** (queries received/answered, client IP, last domain, active-now state).
+  - Real local root CA (`CA:TRUE`, `keyCertSign`) and server certificate (`CA:FALSE`, `serverAuth`, IP and DNS SANs). Leaf covers the entered address, `<IP>.sslip.io` domain, LAN IP, WAN IP, and `purrwall.local`. The iOS `.mobileconfig` follows Apple's reference scheme: domain in `ServerURL` on default port `443` plus direct IP in `ServerAddresses` (connects straight to IP without bootstrap DNS). Fresh `PayloadUUID`s on every rebuild with strict `PayloadVersion = 1`.
+  - When enabled, UCI firewall automatically allows the DoH port on `wan` and redirects external TCP port `443` to the DoH port (default `8443`) — **LAN LuCI ports 80/443 are untouched and never exposed**. Works directly from mobile internet whenever the router's WAN holds a public IP (or a port forward exists on an upstream router).
+  - Illustrated step-by-step iOS and Android guides sit inside modal dialogs. Separate profile buttons exist for home Wi-Fi and for the entered address, plus a direct HTTPS profile URL to open in Safari on the iPhone. DoH queries go through Meow's DNS, so routing rules and ad blocking also apply to DoH clients.
 - **Transparent gateway and resilience**
   - TPROXY (TCP/UDP) or REDIRECT, transactional apply validated with `meow -t`, and automatic **rollback on failure**.
   - Compatible with OpenWrt **Software/Hardware Flow Offloading** (VPN interfaces are marked `notrack` while direct traffic keeps accelerating; `nft flush flowtable` is never used).
@@ -59,6 +80,10 @@
   - Dark and light themes, isolated CSS so the LuCI Bootstrap theme never breaks the layout.
   - Interactive speed chart: download/upload markers glide along the curves with your cursor, with a hover tooltip showing time and speeds.
   - Router telemetry: CPU load, temperature, RAM, flash, DNS latency, and tunnel latency.
+  - No duplicate Save / Save & Apply buttons (header page actions hidden on Overview, Ad blocking, DoH, and DNS where each section has its own single save action); a non-blocking banner and disabled apply buttons are shown while background `apply` is running, preventing `an apply is currently in progress` errors.
+  - Community routing lists are selected from a single clickable chip cloud (`+` to add / `✓` to remove) instead of per-row dropdowns; redundant mode-switch and Active route panels removed from Routing and Overview; higher-contrast borders, active states, button labels, search field, client name/IP text, and router lightning icon in both LuCI themes.
+  - Passive ad-block statistics (`adblock-stats-daemon` counts matching DNS queries without modifying packets): `adblock.stats` exposes **1h / 24h / week** windows and **top-3 devices** by blocked queries — rendered in a dedicated **Blocked ads** card right next to the DNS ping card on Overview (a single, clearly labelled direct-DNS ping card, with VPN tunnel latency kept on VPN region cards).
+  - Background apply: RPC `apply` spawns a detached apply worker and immediately returns a `applyJob` progress object instead of blocking the browser until the ubus timeout.
   - Polling automatically pauses while the browser tab is hidden.
 - **Manual updates with integrity checks**
   - Independent **PurrWall** and **Meow** updates via the official GitHub Releases API, with a background progress bar.
@@ -116,13 +141,13 @@ sh /tmp/purrwall-ssh.sh
 
 ### Commands (on the router over SSH)
 
-Download `purrwall-0.1.0-aarch64-rc1.tar.gz` and `purrwall-0.1.0-aarch64-rc1.tar.gz.sha256` from the [Releases page](https://github.com/lanore1280-gif/purrwall/releases) and copy them to `/tmp` on your router (or download directly on the router with `uclient-fetch`).
+Download `purrwall-0.1.1-aarch64.tar.gz` and `purrwall-0.1.1-aarch64.tar.gz.sha256` from the [Releases page](https://github.com/lanore1280-gif/purrwall/releases) and copy them to `/tmp` on your router (or download directly on the router with `uclient-fetch`).
 
 ```sh
 cd /tmp
-sha256sum -c purrwall-0.1.0-aarch64-rc1.tar.gz.sha256
-tar -xzf purrwall-0.1.0-aarch64-rc1.tar.gz -C /tmp
-cd /tmp/purrwall-0.1.0-aarch64-rc1
+sha256sum -c purrwall-0.1.1-aarch64.tar.gz.sha256
+tar -xzf purrwall-0.1.1-aarch64.tar.gz -C /tmp
+cd /tmp/purrwall-0.1.1-aarch64
 ./install.sh
 ```
 
@@ -149,7 +174,7 @@ Next, inside the PurrWall UI:
 - **Updating:** use the *Update PurrWall* / *Update Meow* buttons in the Updates panel (Overview and Settings), or run `./install.sh` from a newer archive. The update repository defaults to `https://github.com/lanore1280-gif/purrwall` (an empty value in an older config automatically falls back to this URL). **Two independent daily auto-update switches** — one for Meow and one for PurrWall — are available and off by default. Both `/etc/config/purrwall` and `/etc/purrwall/config.json` are preserved on upgrade. The bundle ships official Meow `v0.33.3`, which can be updated to a newer release (verified with `v0.34.1`) right from the UI.
 - **Uninstall (keep configuration):**
   ```sh
-  /tmp/purrwall-0.1.0-aarch64-rc1/uninstall.sh
+  /tmp/purrwall-0.1.1-aarch64/uninstall.sh
   ```
 - **Full purge (remove configs, Meow, and PurrWall-managed UCI profiles):**
   ```sh
@@ -168,8 +193,8 @@ PATH="/c/Program Files/nodejs:$PATH" bash openwrt/build-bundle.sh
 
 Output in `dist/`:
 
-- `dist/purrwall-0.1.0-aarch64-rc1.tar.gz`
-- `dist/purrwall-0.1.0-aarch64-rc1.tar.gz.sha256`
+- `dist/purrwall-0.1.1-aarch64.tar.gz`
+- `dist/purrwall-0.1.1-aarch64.tar.gz.sha256`
 
 The official update repository `https://github.com/lanore1280-gif/purrwall` is preconfigured in the build (editable in Settings).
 
@@ -185,6 +210,12 @@ cd .. && cargo test --workspace
 Developer docs: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/RPC.md`](docs/RPC.md), [`docs/DESIGN.md`](docs/DESIGN.md), [`openwrt/README.md`](openwrt/README.md).
 
 ## Privacy and architecture
+
+- The Amnezia Premium subscription key is stored separately at `/etc/purrwall/amnezia-premium.key` (`0600`, root only) and is **never** written to `config.json`, tunnel `.conf` files (`vpn://` comment lines are stripped), `snapshot` responses, or error messages.
+- For Amnezia gateway requests the bundle includes a static `curl` binary (SHA-256 verified at build time, checked for static aarch64 ELF, installed at `/usr/libexec/purrwall/curl`). The encrypted envelope (`key_payload`/`api_payload`) is piped to `curl` via stdin (`--data-binary @-`); decrypted `auth_data.api_key` and `vpn://` links never appear in process argv and are redacted from error messages.
+- Local DoH CA secret and server key (`/etc/purrwall/doh-ca.secret`, `doh.key`) are stored with `0600` permissions; profiles embed only the public root CA certificate.
+
+
 
 - The archive **contains no** personal VPN keys, tunnel configurations, or user domain lists: `proxies`, `amneziawg`, and `user_lists` are empty in the package defaults. Your profiles and lists stay only on your own router.
 - The `purrwall migrate-netshift` command can import settings and lists from an existing NetShift installation on the same router.

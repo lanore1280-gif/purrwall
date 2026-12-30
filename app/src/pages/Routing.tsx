@@ -45,15 +45,12 @@ interface ListFieldsProps {
   onChange: (next: UserList) => void
   catalog: CommunityListOption[]
   listTargets: string[]
-  pickedCommunity: string
-  onPickedCommunityChange: (value: string) => void
   autoFocus?: boolean
 }
 
-function ListFields({ value, onChange, catalog, listTargets, pickedCommunity, onPickedCommunityChange, autoFocus }: ListFieldsProps) {
+function ListFields({ value, onChange, catalog, listTargets, autoFocus }: ListFieldsProps) {
   const domainMode = value.domainListType ?? 'text'
   const subnetMode = value.subnetListType ?? 'text'
-  const catalogLabel = (id: string) => catalog.find((item) => item.id === id)?.label ?? id
   const popularIds = ['youtube', 'googlevideo', 'discord', 'telegram', 'meta', 'instagram', 'tiktok', 'twitter', 'openai', 'chatgpt']
   const quickChips = popularIds
     .map((id) => catalog.find((item) => item.id === id || item.id.includes(id)))
@@ -61,19 +58,16 @@ function ListFields({ value, onChange, catalog, listTargets, pickedCommunity, on
     .filter((item, index, arr) => arr.findIndex((other) => other.id === item.id) === index)
     .slice(0, 8)
 
-  const changeCommunityRow = (index: number, nextKey: string) => {
-    if (!nextKey) return
-    const next = [...value.communityLists]
-    next[index] = nextKey
-    onChange({ ...value, communityLists: [...new Set(next)] })
-  }
-  const removeCommunityRow = (index: number) => {
-    onChange({ ...value, communityLists: value.communityLists.filter((_, i) => i !== index) })
-  }
-  const appendCommunityRow = (key: string) => {
-    onPickedCommunityChange('')
-    if (!key || value.communityLists.includes(key)) return
-    onChange({ ...value, communityLists: [...value.communityLists, key] })
+  const allChips = [
+    ...quickChips,
+    ...catalog.filter((item) => !quickChips.some((q) => q.id === item.id)),
+  ]
+  const toggleCommunity = (id: string) => {
+    const exists = value.communityLists.includes(id)
+    onChange({
+      ...value,
+      communityLists: exists ? value.communityLists.filter((item) => item !== id) : [...value.communityLists, id],
+    })
   }
 
   const updateDynamicRow = (field: 'domains' | 'subnets', index: number, rowValue: string) => {
@@ -102,34 +96,19 @@ function ListFields({ value, onChange, catalog, listTargets, pickedCommunity, on
     <div className="user-list-block">
       <span className="field-label">Списки сообщества</span>
       <p className="field-help">Готовые наборы сайтов от сообщества (YouTube, Meta, TikTok и другие). Они обновляются сами — не нужно вписывать сотни адресов руками.</p>
-      {quickChips.length > 0 && <div className="community-quick-chips" aria-label="Быстрый выбор сервисов">
-        {quickChips.map((item) => {
+      <div className="community-cloud" data-testid="community-chip-cloud" role="group" aria-label="Выбор сервисов таблетками">
+        {allChips.map((item) => {
           const active = value.communityLists.includes(item.id)
-          return <button key={item.id} type="button" className={`community-quick-chip${active ? ' is-active' : ''}`} aria-pressed={active} disabled={active} onClick={() => appendCommunityRow(item.id)}>{active ? '✓ ' : '+ '}{item.label}</button>
+          return <button
+            key={item.id}
+            type="button"
+            className={`community-cloud-chip${active ? ' is-active' : ''}`}
+            aria-pressed={active}
+            onClick={() => toggleCommunity(item.id)}
+          >{active ? '✓ ' : '+ '}{item.label}</button>
         })}
-      </div>}
-      <div className="community-picker-list" data-testid="community-list-rows">
-        {value.communityLists.map((key, index) => {
-          const usedElsewhere = new Set(value.communityLists.filter((_, i) => i !== index))
-          return <div key={`${index}-${key}`} className="community-picker-row">
-            <select aria-label={`Список сообщества ${index + 1}`} value={key} onChange={(event) => changeCommunityRow(index, event.target.value)}>
-              <option value={key}>{catalogLabel(key)}</option>
-              {catalog.filter((item) => !usedElsewhere.has(item.id) && item.id !== key).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-            </select>
-            <button type="button" className="community-remove-btn" aria-label={`Убрать список ${catalogLabel(key)}`} title="Удалить этот список" onClick={() => removeCommunityRow(index)}><X /></button>
-          </div>
-        })}
-        <select
-          className="community-add-select"
-          aria-label="Меню списков сообщества"
-          value={pickedCommunity}
-          onChange={(event) => appendCommunityRow(event.target.value)}
-        >
-          <option value="">Список сервисов</option>
-          {catalog.filter((item) => !value.communityLists.includes(item.id)).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-        </select>
       </div>
-      <p className="field-help">Выберите сервис в меню «Список сервисов» или нажмите на кнопку с названием — он добавится строкой выше. Красный крестик × убирает список.</p>
+      <p className="field-help">Нажимайте на таблетки сервисов: «+» добавляет список, «✓» — нажмите ещё раз, чтобы убрать. Выбрано сервисов: <b>{value.communityLists.length}</b>.</p>
     </div>
 
     <label className="form-field">
@@ -254,7 +233,6 @@ export default function Routing() {
   const [newRule, setNewRule] = useState<RouteRule | null>(null)
   const [drafts, setDrafts] = useState<Record<string, UserList>>({})
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
-  const [pickedByCard, setPickedByCard] = useState<Record<string, string>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
   const ifDisabled = busy !== null
   if (!snapshot) return null
@@ -274,8 +252,6 @@ export default function Routing() {
   const targets = [...new Set(['DIRECT', 'REJECT', ...snapshot.groups.map((group) => group.name).filter((name) => name !== 'GLOBAL')])]
   const listTargets = [...targets, ...snapshot.proxies.map((proxy) => proxy.name).filter((name) => name !== 'DIRECT' && name !== 'REJECT' && !targets.includes(name))]
   const defaultTarget = targets.includes('VPN') ? 'VPN' : (targets.find((t) => t !== 'DIRECT' && t !== 'REJECT') ?? 'DIRECT')
-  const matchRule = snapshot.rules.find((rule) => rule.type === 'MATCH')
-  const isListMode = (matchRule?.target ?? 'DIRECT') === 'DIRECT'
 
   // Main list form: always open immediately, no "New list" button needed.
   const baseMain = userLists[0]
@@ -302,7 +278,6 @@ export default function Routing() {
     const result = await call('save_user_list', { list: payload })
     if (result) {
       clearDraft(key)
-      setPickedByCard((prev) => { const next = { ...prev }; delete next[key]; return next })
       await call('apply')
     }
   }
@@ -323,12 +298,6 @@ export default function Routing() {
   const toggleListEnabled = async (list: UserList, enabled: boolean) => {
     const result = await call('save_user_list', { list: normalizeList({ ...list, enabled }) })
     if (result) await call('apply')
-  }
-
-  const switchMode = async (target: 'DIRECT' | 'VPN') => {
-    if (!matchRule) return
-    const saved = await call('save_rule', { rule: { id: matchRule.id, type: 'MATCH', value: '', target, noResolve: false } })
-    if (saved) await call('apply')
   }
 
   const submitNewRule = async (event: FormEvent) => {
@@ -375,18 +344,7 @@ export default function Routing() {
       <div className="toolbar-note"><ListFilter />Порядок важен: индивидуальные правила → списки сверху вниз → последним всегда MATCH</div>
     </div>
 
-    <Panel
-      title="Списки маршрутизации"
-      description="Меню уже открыто ниже: выберите, какие сайты пускать через VPN, а какие пускать напрямую или блокировать"
-    >
-      <div className="traffic-mode-block mode-switch-box">
-        <div className="traffic-mode-head"><span className="field-label">Режим распределения трафика</span></div>
-        <div className="segmented traffic-mode-switch" role="group" aria-label="Режим распределения трафика">
-          <button type="button" className={isListMode ? 'active' : ''} aria-pressed={isListMode} disabled={ifDisabled} onClick={() => void switchMode('DIRECT')}>Из списка маршрутизации</button>
-          <button type="button" className={!isListMode ? 'active' : ''} aria-pressed={!isListMode} disabled={ifDisabled} onClick={() => void switchMode('VPN')}>Весь трафик</button>
-        </div>
-        <p className="field-help">«Из списка маршрутизации» — в VPN идут только сайты из списков ниже с маршрутом VPN, а всё остальное идёт напрямую (даже если списки пустые). «Весь трафик» — весь интернет идёт в туннель, кроме списков с маршрутом «Напрямую (DIRECT)».</p>
-      </div>
+    <div className="routing-lists-block">
 
       <form className="routing-main-list-form user-list-section is-open" data-testid="main-list-form" onSubmit={(event) => void saveListAndApply(event, mainKey, mainDraft)}>
         <div className="main-list-form-head">
@@ -399,8 +357,6 @@ export default function Routing() {
           onChange={updateMainDraft}
           catalog={catalog}
           listTargets={listTargets}
-          pickedCommunity={pickedByCard[mainKey] ?? ''}
-          onPickedCommunityChange={(value) => setPickedByCard((prev) => ({ ...prev, [mainKey]: value }))}
         />
         {errors[mainKey] && <p className="form-error" role="alert">{errors[mainKey]}</p>}
         <div className="user-list-section-footer">
@@ -437,8 +393,6 @@ export default function Routing() {
                 onChange={(next) => setDrafts((prev) => ({ ...prev, [key]: next }))}
                 catalog={catalog}
                 listTargets={listTargets}
-                pickedCommunity={pickedByCard[key] ?? ''}
-                onPickedCommunityChange={(value) => setPickedByCard((prev) => ({ ...prev, [key]: value }))}
               />
               <div className="user-list-section-footer">
                 <button type="submit" className="button button-primary button-small" disabled={ifDisabled}>Сохранить и применить сейчас</button>
@@ -449,8 +403,8 @@ export default function Routing() {
         })}
       </div>}
 
-      <p className="field-help user-list-footnote">Всего правил в конфигурации: {snapshot.rules.length} (из них {generatedCount} созданы списками автоматически). Если список пустой — всё работает без ошибок: в режиме «Из списка маршрутизации» интернет идёт напрямую.</p>
-    </Panel>
+      <p className="field-help user-list-footnote">Всего правил в конфигурации: {snapshot.rules.length} (из них {generatedCount} созданы списками автоматически). Режим распределения трафика («Весь трафик» / «Из списка маршрутизации») переключается на главной странице в разделе VPN — здесь нет дублирующего переключателя.</p>
+    </div>
 
     <Panel title="Индивидуальные правила и MATCH" description={`${manualRules.length} отдельных правил · редактирование прямо в строке таблицы, без всплывающих окон`}>
       <form className="inline-rule-editor inline-new-rule" onSubmit={(event) => void submitNewRule(event)}>

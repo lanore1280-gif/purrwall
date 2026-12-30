@@ -80,8 +80,58 @@ function initialSnapshot(): AppSnapshot {
       meow: { current: '0.33.3', latest: '0.33.3', updateAvailable: false, assetName: null, error: null },
     },
     dns: { enabled: true, mode: 'fake-ip', listen: '0.0.0.0:1053', fakeIpRange: '198.18.0.0/16', nameservers: ['1.1.1.1', '8.8.8.8'] },
+    dnsPriority: { running: true, total: 2, reachable: true, activeIndex: 0, activeServer: 'https://1.1.1.1/dns-query?proxy=VPN', failover: false, pingMs: 18, lastError: null, updatedEpoch: 0 },
+    adblock: {
+      enabled: false, list: 'pro', extraLists: [], autoUpdate: true,
+      allowDomainsText: '', blockDomainsText: '', applied: false, count: 0, allowCount: 15, updatedAt: 0,
+      stats: { last1h: 18, last24h: 342, week: 2180, topDevices: [{ ip: '192.168.1.100', name: 'HOME-PC', count: 120 }, { ip: '192.168.1.105', name: 'iPhone', count: 95 }, { ip: '192.168.1.108', name: 'TV', count: 64 }] },
+      sources: [
+        { id: 'pro', label: 'Pro', count: 0, version: '', updatedAt: 0 },
+      ],
+      presets: [
+        { id: 'light', label: 'Light', description: 'Лёгкий базовый фильтр: основные рекламные и трекерные домены.' },
+        { id: 'multi', label: 'Multi', description: 'Сбалансированный список рекламы и трекеров.' },
+        { id: 'pro', label: 'Pro', description: 'Расширенная защита от рекламы и трекеров. Рекомендуется.' },
+        { id: 'proplus', label: 'Pro++', description: 'Продвинутый уровень фильтрации.' },
+        { id: 'ultimate', label: 'Ultimate', description: 'Максимальная строгость фильтрации.' },
+      ],
+      extraCatalog: [
+        { id: 'tif', label: 'Защита от фишинга (TIF mini)', description: 'Вредоносные и фишинговые домены.' },
+        { id: 'doh', label: 'Чужие DoH-серверы', description: 'Внешние DNS-over-HTTPS резолверы.' },
+        { id: 'android_ads', label: 'Реклама в Android-приложениях', description: 'Рекламные SDK в играх и приложениях.' },
+        { id: 'mobile_telemetry', label: 'Телеметрия смартфонов', description: 'Аналитика мобильных систем.' },
+        { id: 'win_telemetry', label: 'Телеметрия Windows', description: 'Диагностика Windows.' },
+        { id: 'smarttv_ads', label: 'Реклама Smart TV', description: 'Реклама и аналитика телевизоров.' },
+        { id: 'gambling', label: 'Казино и азартные игры', description: 'Азартные сайты.' },
+      ],
+      availMemKb: 350_000, lastWarning: '', job: null,
+    },
+    doh: {
+      enabled: false, clientIp: '', lanIp: '192.168.1.1', activity: { queriesTotal: 0, okQueries: 0, lastQueryEpoch: 0, secondsSinceLast: null, lastClientIp: '', lastDomain: '', activeNow: false }, httpPort: 8053, httpsPort: 8443,
+      serverUrl: 'https://192.168.1.1:8443/cgi-bin/dns-query',
+      httpServerUrl: 'http://192.168.1.1:8053/cgi-bin/dns-query',
+      profileUrl: 'http://192.168.1.1:8053/purrwall-doh.mobileconfig',
+      lanProfileUrl: 'http://192.168.1.1:8053/cgi-bin/profile?lan=1',
+      lanServerUrl: 'https://192.168.1.1:8443/cgi-bin/dns-query',
+      customServerUrl: '', warnings: [],
+      caUrl: 'http://192.168.1.1:8053/purrwall-doh-ca.der',
+      running: false,
+    },
     subscriptions: [],
     amneziawg: [],
+    amneziaPremium: {
+      storedKey: false, hasCatalog: false, planName: 'Amnezia Premium', subscriptionEndDate: '2027-05-23T06:00:22Z',
+      activeDeviceCount: 5, maxDeviceCount: 7,
+      countries: [
+        { code: 'nl', name: 'Netherlands', protocols: ['awg', 'vless'] },
+        { code: 'de', name: 'Germany', protocols: ['awg', 'vless'] },
+        { code: 'fi', name: 'Finland', protocols: ['awg'] },
+        { code: 'ch', name: 'Switzerland [P2P]', protocols: ['awg'] },
+      ],
+      issuedConfigs: [{ countryCode: 'nl', lastDownloaded: '2026-11-23T10:00:00Z', portalUpdatedAt: '2026-04-08T10:00:00Z', sourceType: 'country_config' }],
+      managed: null,
+      mirrorUrl: 'https://storage.googleapis.com/amnezia/cp', updatedEpoch: 0,
+    },
   }
 }
 
@@ -97,6 +147,7 @@ export function createPreviewApi(): PurrwallApi {
   const configProjection = (value: AppSnapshot) => ({
     settings: value.settings,
     dns: value.dns,
+    adblock: (({ enabled, list, extraLists, autoUpdate, allowDomainsText, blockDomainsText }) => ({ enabled, list, extraLists, autoUpdate, allowDomainsText, blockDomainsText }))(value.adblock),
     rules: value.rules,
     subscriptions: value.subscriptions,
     amneziawg: value.amneziawg.map((a) => a.name),
@@ -165,8 +216,63 @@ export function createPreviewApi(): PurrwallApi {
           result = mutate('Настройки сохранены в черновике', () => { state.settings = { ...state.settings, ...(params.settings as AppSnapshot['settings']) } })
           break
         }
+        case 'dns_probe': {
+          const list = Array.isArray(params.servers) ? params.servers.map(String) : state.dns.nameservers
+          const dnsProbe = list.map((server, idx) => ({ server, ok: true, pingMs: 12 + idx * 7 }))
+          result = { message: `Проверка DNS: отвечают ${dnsProbe.length} из ${list.length}`, dnsProbe, snapshot: clone(state) }
+          break
+        }
         case 'update_dns': {
           result = mutate('DNS сохранён в черновике', () => { state.dns = { ...state.dns, ...(params.dns as AppSnapshot['dns']) } })
+          break
+        }
+        case 'update_adblock': {
+          const input = (params.adblock ?? {}) as Partial<import('@/types').AdblockInput>
+          result = mutate('Настройки блокировки рекламы сохранены в черновике', () => {
+            const toText = (v: unknown) => Array.isArray(v) ? v.join('\n') : String(v ?? '')
+            state.adblock = {
+              ...state.adblock,
+              ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+              ...(input.list !== undefined ? { list: input.list } : {}),
+              ...(input.extraLists !== undefined ? { extraLists: [...new Set(input.extraLists)] } : {}),
+              ...(input.autoUpdate !== undefined ? { autoUpdate: input.autoUpdate } : {}),
+              ...(input.allowDomains !== undefined ? { allowDomainsText: toText(input.allowDomains) } : {}),
+              ...(input.blockDomains !== undefined ? { blockDomainsText: toText(input.blockDomains) } : {}),
+            }
+          })
+          break
+        }
+        case 'adblock_refresh': {
+          state.adblock.updatedAt = Math.floor(Date.now() / 1000)
+          state.adblock.count = state.adblock.enabled ? 241_832 : 0
+          state.adblock.applied = state.adblock.enabled
+          state.adblock.sources = state.adblock.extraLists.includes('doh')
+            ? [{ id: state.adblock.list, label: state.adblock.list.toUpperCase(), count: 241_000, version: '2026.1230', updatedAt: state.adblock.updatedAt }, { id: 'doh', label: 'Чужие DoH-серверы', count: 2_500, version: '2026.1230', updatedAt: state.adblock.updatedAt }]
+            : [{ id: state.adblock.list, label: state.adblock.list.toUpperCase(), count: 241_832, version: '2026.1230', updatedAt: state.adblock.updatedAt }]
+          state.dirty = false
+          saved = clone(state)
+          result = touch('Списки обновлены и применены')
+          break
+        }
+        case 'set_doh': {
+          const input = (params.doh ?? params ?? {}) as { enabled?: boolean; httpPort?: number; httpsPort?: number; clientIp?: string; serverUrl?: string }
+          const nextEnabled = input.enabled ?? state.doh.enabled
+          const nextPort = input.httpsPort ?? state.doh.httpsPort
+          const nextClient = input.clientIp ?? state.doh.clientIp ?? ''
+          const nextCustom = input.serverUrl ?? state.doh.customServerUrl ?? ''
+          state.doh = {
+            ...state.doh,
+            enabled: nextEnabled,
+            clientIp: nextClient,
+            customServerUrl: nextCustom,
+            httpPort: input.httpPort ?? state.doh.httpPort,
+            httpsPort: nextPort,
+            serverUrl: nextCustom || `https://${nextClient || '192.168.1.1'}:${nextPort}/cgi-bin/dns-query`,
+            running: nextEnabled,
+          }
+          state.dirty = false
+          saved = clone(state)
+          result = touch(nextEnabled ? 'DoH включён' : 'DoH выключен')
           break
         }
         case 'save_rule': {
@@ -233,6 +339,9 @@ export function createPreviewApi(): PurrwallApi {
           state.applying = false
           state.dirty = false
           state.service.state = state.settings.enabled ? 'running' : 'stopped'
+          state.adblock.applied = state.adblock.enabled
+          state.adblock.count = state.adblock.enabled ? 241_832 : 0
+          state.adblock.allowCount = state.adblock.enabled ? 15 + (state.adblock.allowDomainsText ? state.adblock.allowDomainsText.split('\n').filter(Boolean).length : 0) : 15
           saved = clone(state)
           result = touch('Изменения проверены и применены')
           break
@@ -241,6 +350,7 @@ export function createPreviewApi(): PurrwallApi {
           const dirty = state.dirty
           state.settings = clone(saved.settings)
           state.dns = clone(saved.dns)
+          state.adblock = clone(saved.adblock)
           state.rules = clone(saved.rules)
           state.subscriptions = clone(saved.subscriptions)
           state.amneziawg = clone(saved.amneziawg)
@@ -270,6 +380,93 @@ export function createPreviewApi(): PurrwallApi {
             const group = state.groups.find((item) => item.kind === 'select')
             if (group) group.proxies.push(name)
           })
+          break
+        }
+        case 'amnezia_premium_login': {
+          result = touch('Подписка Amnezia Premium активна: устройств 6/7 — выберите страну для добавления')
+          if (state.amneziaPremium) {
+            state.amneziaPremium.storedKey = true
+            state.amneziaPremium.hasCatalog = true
+            state.amneziaPremium.activeDeviceCount = 6
+          }
+          result = { ...result, snapshot: clone(state) }
+          break
+        }
+        case 'amnezia_premium_catalog': {
+          result = touch('Данные подписки обновлены')
+          break
+        }
+        case 'amnezia_premium_import': {
+          const code = String(params.countryCode ?? 'nl').toUpperCase()
+          const name = `${code}-Premium`
+          const item = { id: name, name, interfaceName: code, server: 'awg.example', port: 51820, countryCode: code, mtu: 1280, hasObfuscation: true }
+          result = mutate(`AmneziaWG регион ${name} добавлен в черновик`, () => {
+            state.amneziawg.push(item)
+            state.proxies.push({ id: name, name, protocol: 'wireguard', server: 'awg.example', latency: 38, healthy: true, udp: true })
+            const g = state.groups.find((g) => g.name === 'VPN')
+            if (g) g.proxies.push(name)
+          })
+          if (state.amneziaPremium && !(state.amneziaPremium.issuedConfigs ?? []).some((i) => i.countryCode.toLowerCase() === code.toLowerCase())) {
+            state.amneziaPremium.activeDeviceCount = Math.min(state.amneziaPremium.maxDeviceCount, state.amneziaPremium.activeDeviceCount + 1)
+          }
+          result = { ...result, snapshot: clone(state) }
+          break
+        }
+        case 'amnezia_premium_clear': {
+          if (state.amneziaPremium) {
+            state.amneziaPremium.storedKey = false
+            state.amneziaPremium.hasCatalog = false
+            state.amneziaPremium.countries = []
+            state.amneziaPremium.issuedConfigs = []
+            state.amneziaPremium.managed = null
+          }
+          result = touch('Подписка удалена с роутера. Ваши .conf и туннели сохранены')
+          break
+        }
+        case 'amnezia_premium_switch': {
+          const codeRaw = String(params.countryCode ?? 'in')
+          const code = codeRaw.toLowerCase()
+          const label = state.amneziaPremium?.countries.find((c) => c.code === code)?.name || code.toUpperCase()
+          const prev = state.amneziaPremium?.managed
+          const profileName = prev?.profileName || `Premium-${code.toUpperCase().slice(0, 2)}`
+          const interfaceName = prev?.interfaceName || code.toUpperCase().slice(0, 2)
+          result = mutate(`Регион ${label} выбран`, () => {
+            const idx = state.amneziawg.findIndex((a) => a.name === profileName)
+            const item = { id: profileName, name: profileName, interfaceName, server: 'awg.example', port: 51820, countryCode: code.toUpperCase(), mtu: 1280, hasObfuscation: true }
+            if (idx >= 0) state.amneziawg[idx] = item
+            else state.amneziawg.push(item)
+            if (!state.groups.some((g) => g.name === 'VPN')) {
+              state.groups.push({ id: 'group-vpn', name: 'VPN', kind: 'select', active: profileName, proxies: [profileName, 'DIRECT'] })
+            }
+            const g = state.groups.find((g) => g.name === 'VPN')!
+            if (!g.proxies.includes(profileName)) g.proxies.push(profileName)
+            g.active = profileName
+          })
+          if (state.amneziaPremium) {
+            const ownedBefore = prev?.portalOwnedSlot ?? false
+            state.amneziaPremium.managed = { countryCode: code, profileName, interfaceName, lastDownloaded: now(), portalOwnedSlot: true }
+            const exists = (state.amneziaPremium.issuedConfigs ?? []).some((i) => i.countryCode.toLowerCase() === code)
+            if (!exists) {
+              state.amneziaPremium.issuedConfigs = [...(state.amneziaPremium.issuedConfigs ?? []), { countryCode: code, lastDownloaded: now(), portalUpdatedAt: now(), sourceType: 'country_config' }]
+            }
+            if (ownedBefore && prev && prev.countryCode !== code) {
+              state.amneziaPremium.issuedConfigs = (state.amneziaPremium.issuedConfigs ?? []).filter((i) => i.countryCode.toLowerCase() !== prev.countryCode.toLowerCase())
+              state.amneziaPremium.activeDeviceCount = Math.max(0, state.amneziaPremium.activeDeviceCount - 1)
+            } else if (!exists) {
+              state.amneziaPremium.activeDeviceCount = Math.min(state.amneziaPremium.maxDeviceCount, state.amneziaPremium.activeDeviceCount + 1)
+            }
+          }
+          result = { ...result, premiumSwitched: true, profileName, snapshot: clone(state) }
+          break
+        }
+        case 'amnezia_premium_revoke': {
+          const code = String(params.countryCode ?? '').toLowerCase()
+          result = touch(`Конфигурация страны ${code} отозвана — слот освобождён`)
+          if (state.amneziaPremium) {
+            state.amneziaPremium.issuedConfigs = (state.amneziaPremium.issuedConfigs ?? []).filter((i) => i.countryCode.toLowerCase() !== code)
+            state.amneziaPremium.activeDeviceCount = Math.max(0, state.amneziaPremium.activeDeviceCount - 1)
+          }
+          result = { ...result, snapshot: clone(state) }
           break
         }
         case 'import_amneziawg': {

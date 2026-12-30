@@ -129,7 +129,7 @@ cp /input/target/meow/linux/meow-v0.33.3-x86_64-unknown-linux-musl/meow /tmp/meo
 chmod 755 /tmp/meow-orig-bin
 
 # Stage bundle from the built artifact and substitute ONLY the executable arch.
-cp -R /input/dist/purrwall-0.1.0-aarch64-rc1 /tmp/pkg
+cp -R /input/dist/purrwall-0.1.1-aarch64 /tmp/pkg
 rm -f /tmp/pkg/meow.apk
 cp /usr/local/bin/purrwall-x86_64 /tmp/pkg/rootfs/usr/bin/purrwall
 # Substitute bundled clean meow with x86_64 test binary so it can run in this container.

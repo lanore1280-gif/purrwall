@@ -1,17 +1,24 @@
 //! OpenWrt integration: UCI, durable state and transactional apply.
 //! Pure parsing/planning is separated from operating-system side effects.
 
+pub mod adblock;
+pub mod adblock_stats;
+pub mod amnezia_premium;
+pub mod amnezia_gateway;
 pub mod awg;
+pub mod doh;
+pub mod dns_priority;
 pub mod gateway;
 pub mod rpc;
 pub mod runtime;
+pub mod smartdns;
 pub mod store;
 pub mod uci;
 pub mod updates;
 
 pub use awg::AwgManager;
 pub use gateway::{GatewayPlan, SystemGateway};
-pub use rpc::handle_rpc;
+pub use rpc::{handle_rpc, run_adblock_worker};
 pub use runtime::ProcdMeowRuntime;
 pub use store::{ApplyReport, ApplyRuntime, Store};
 pub use uci::ServiceSettings;

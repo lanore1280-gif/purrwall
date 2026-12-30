@@ -476,7 +476,7 @@ pub fn parse_amneziawg_conf(text: &str, fallback_name: Option<&str>) -> Result<A
 /// - `{"containers":[{"protocol":"amnezia-awg"|"awg", "config":"[Interface]..."}]}`
 /// - `{"containers":[{"awg":{"config":"[Interface]..."}}]}`
 /// - raw base64-encoded `.conf` text under `vpn://`
-pub fn parse_vpn_uri(uri: &str, fallback_name: Option<&str>) -> Result<AmneziaWgProfile> {
+pub fn decode_vpn_json(uri: &str) -> Result<(Value, Option<String>)> {
     const MAX_DECOMPRESSED: usize = 4 * 1024 * 1024;
     let trimmed = uri.trim();
     if trimmed.len() > 128 * 1024 {
@@ -486,13 +486,10 @@ pub fn parse_vpn_uri(uri: &str, fallback_name: Option<&str>) -> Result<AmneziaWg
         if matches!(s.to_ascii_lowercase().as_str(), "vpn" | "amneziawg" | "awg" | "wireguard" | "wg") {
             Ok(r)
         } else {
-            Err(Error::Message("Ожидается ссылка vpn:// (или amneziawg://), либо текст файла .conf".to_owned()))
+            Err(Error::Message("Ожидается ссылка vpn:// (или amneziawg://)".to_owned()))
         }
-    }).transpose()?;
-    let Some(rest) = rest else {
-        if trimmed.contains("[Interface]") { return parse_amneziawg_conf(trimmed, fallback_name); }
-        return Err(Error::Message("Ожидается ссылка vpn:// или текст файла .conf".to_owned()));
-    };
+    }).transpose()?
+        .ok_or_else(|| Error::Message("Ожидается ссылка vpn://".to_owned()))?;
     let (payload_part, fragment_label) = match rest.split_once('#') {
         Some((body, frag)) => (body, percent_decode(frag, false).ok().filter(|s| !s.trim().is_empty())),
         None => (rest, None),
@@ -505,7 +502,7 @@ pub fn parse_vpn_uri(uri: &str, fallback_name: Option<&str>) -> Result<AmneziaWg
     let compact: String = decoded_b64.chars().filter(|c| !c.is_whitespace()).collect();
     let bytes = base64_decode(&compact).map_err(|_| Error::Message("Содержимое ссылки не является корректным Base64".to_owned()))?;
 
-    // Amnezia shares links either as raw UTF-8 JSON / .conf or compressed with Qt
+    // Amnezia shares links either as raw UTF-8 JSON or compressed with Qt
     // `qCompress` (4-byte BE length + zlib), plain zlib or raw deflate.
     let try_text = |candidate: Vec<u8>| -> Option<String> {
         String::from_utf8(candidate).ok().filter(|s| {
@@ -533,15 +530,56 @@ pub fn parse_vpn_uri(uri: &str, fallback_name: Option<&str>) -> Result<AmneziaWg
         }
     }
     let text = resolved_text.or_else(|| String::from_utf8(bytes).ok())
-        .ok_or_else(|| Error::Message("Не удалось распаковать ссылку: поддерживаются JSON/.conf в Base64 и сжатые Amnezia (qCompress / zlib) в Base64URL".to_owned()))?;
+        .ok_or_else(|| Error::Message("Не удалось распаковать ссылку vpn://".to_owned()))?;
     let trimmed_text = text.trim();
+    let value: Value = if trimmed_text.starts_with('{') {
+        serde_json::from_str(trimmed_text).map_err(|_| Error::Message("JSON внутри ссылки повреждён и не читается".to_owned()))?
+    } else {
+        serde_json::json!({ "config": trimmed_text })
+    };
+    Ok((value, fragment_label))
+}
 
-    if trimmed_text.contains("[Interface]") && !trimmed_text.starts_with('{') {
-        let fallback = fallback_name.or(fragment_label.as_deref());
-        return parse_amneziawg_conf(trimmed_text, fallback);
+/// Finds a WireGuard/AmneziaWG `.conf` text inside an Amnezia JSON payload
+/// (also applying `dns1` / `dns2` placeholders like official clients).
+pub fn extract_ini_from_json(value: &Value) -> Option<String> {
+    let preferred_containers = select_container_values(value);
+    let mut ini_candidates: Vec<String> = Vec::new();
+    for item in &preferred_containers {
+        collect_ini_candidates(item, &mut ini_candidates, 0);
+        if ini_candidates.iter().any(|s| s.contains("[Interface]")) { break; }
     }
+    if ini_candidates.iter().all(|s| !s.contains("[Interface]")) {
+        collect_ini_candidates(value, &mut ini_candidates, 0);
+    }
+    let mut ini = ini_candidates.into_iter().find(|s| s.contains("[Interface]"))?;
+    let dns1 = value.get("dns1").and_then(Value::as_str).unwrap_or("");
+    let dns2 = value.get("dns2").and_then(Value::as_str).unwrap_or("");
+    if !dns1.is_empty() { ini = ini.replace("$PRIMARY_DNS", dns1); }
+    if !dns2.is_empty() { ini = ini.replace("$SECONDARY_DNS", dns2); }
+    Some(ini)
+}
 
-    let value: Value = serde_json::from_str(trimmed_text).map_err(|_| Error::Message("JSON внутри ссылки повреждён и не читается".to_owned()))?;
+/// True when a decoded `vpn://` JSON is an Amnezia Premium subscription key
+/// (`api_config` + `auth_data.api_key`) rather than a single exported config.
+pub fn is_premium_subscription_value(value: &Value) -> bool {
+    let st = value.get("api_config").and_then(|c| c.get("service_type")).and_then(Value::as_str);
+    if st == Some("amnezia-premium") { return true; }
+    if value.get("auth_data").and_then(|a| a.get("api_key")).and_then(Value::as_str).map(|s| !s.trim().is_empty()).unwrap_or(false) {
+        return true;
+    }
+    if value.get("api_endpoint").and_then(Value::as_str).is_some() && value.get("api_key").and_then(Value::as_str).is_some() {
+        return true;
+    }
+    false
+}
+
+pub fn parse_vpn_uri(uri: &str, fallback_name: Option<&str>) -> Result<AmneziaWgProfile> {
+    let trimmed = uri.trim();
+    if trimmed.contains("[Interface]") && !trimmed.contains("://") {
+        return parse_amneziawg_conf(trimmed, fallback_name);
+    }
+    let (value, fragment_label) = decode_vpn_json(trimmed)?;
     let label = fallback_name.map(str::to_owned).or(fragment_label).or_else(|| {
         ["description", "name", "profileName"].iter().find_map(|k| value.get(*k).and_then(Value::as_str).map(str::to_owned))
     });

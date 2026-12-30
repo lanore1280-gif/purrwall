@@ -34,6 +34,10 @@ pub struct AppConfig {
     pub network_compat: NetworkCompatConfig,
     #[serde(default)]
     pub updates: UpdatesConfig,
+    #[serde(default)]
+    pub adblock: crate::adblock::AdblockConfig,
+    #[serde(default)]
+    pub doh: crate::doh::DohConfig,
 }
 
 /// Release discovery settings. Installation is ALWAYS manual via LuCI buttons.
@@ -165,6 +169,8 @@ impl AppConfig {
                 Rule::catch_all("Proxy"),
             ],
             rule_providers: Default::default(),
+            adblock: Default::default(),
+            doh: Default::default(),
             user_lists: Vec::new(),
             amneziawg: Vec::new(),
             network_compat: NetworkCompatConfig::default(),

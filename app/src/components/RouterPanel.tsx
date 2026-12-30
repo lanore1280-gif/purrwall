@@ -1,4 +1,4 @@
-import { Activity, ArrowDown, ArrowUp, Cpu, Flame, HardDrive, MemoryStick, Router } from 'lucide-react'
+import { Activity, ArrowDown, ArrowUp, Ban, Cpu, Flame, HardDrive, MemoryStick, Router } from 'lucide-react'
 import { Panel, StatusBadge } from '@/components/common'
 import { useDashboard } from '@/hooks/useDashboard'
 
@@ -26,9 +26,8 @@ function MeterBar({ percent, tone = 'accent' }: { percent: number; tone?: 'accen
 export default function RouterPanel() {
   const { snapshot } = useDashboard()
   if (!snapshot) return null
-  const { router, traffic, service, groups } = snapshot
-  const mainGroup = groups[0]
-  const activeName = mainGroup?.active ?? '—'
+  const { router, traffic, service, adblock } = snapshot
+  const stats = adblock.stats
 
   const temp = router.temperatureC
   const tempTone = temp === null ? 'accent' : temp > 80 ? 'danger' : temp > 65 ? 'warn' : 'green'
@@ -38,7 +37,7 @@ export default function RouterPanel() {
   return <Panel
     className="router-panel"
     title="Скорость и ресурсы роутера"
-    description={`Живой мониторинг ядра Meow и железа OpenWrt · Маршрут: ${activeName}`}
+    description="Живой мониторинг ядра Meow и железа OpenWrt · пинг DNS ниже — прямой отклик резолвера, не пинг VPN-туннеля"
     action={<StatusBadge state={service.state} label={`${service.backend} ${service.version || ''}`} />}
   >
     <div className="router-hero-grid">
@@ -63,11 +62,6 @@ export default function RouterPanel() {
             </div>
           </div>
           <p className="speed-sub">Активных соединений: {traffic.connections} · Состояние: {service.state === 'running' ? 'онлайн' : service.state === 'stopped' ? 'остановлено' : 'проверка'}</p>
-          <div className="dns-ping-line" title="Проверка времени ответа DNS-сервера роутера каждые 2 секунды">
-            <span className="dns-ping-dot" />
-            <span>Пинг DNS (<b>{router.dnsServer || '8.8.8.8'}</b>):</span>
-            <strong>{router.dnsPingMs !== null && router.dnsPingMs !== undefined ? `${router.dnsPingMs} мс` : 'замер…'}</strong>
-          </div>
         </div>
       </div>
 
@@ -107,9 +101,23 @@ export default function RouterPanel() {
         <div className="resource-card dns-ping-card">
           <div className="resource-head"><Activity /><span>Пинг DNS ({router.dnsServer || '8.8.8.8'})</span></div>
           <div className="resource-value">{router.dnsPingMs !== null && router.dnsPingMs !== undefined ? `${router.dnsPingMs}` : '—'}{router.dnsPingMs !== null && router.dnsPingMs !== undefined && <small> мс</small>}</div>
-          <p className="resource-sub">DNS-сервер: {router.dnsServer || '8.8.8.8'}</p>
+          <p className="resource-sub">Прямой DNS-резолвер роутера (не через VPN)</p>
           <MeterBar percent={router.dnsPingMs !== null && router.dnsPingMs !== undefined ? Math.min(100, (router.dnsPingMs / 150) * 100) : 0} tone={(router.dnsPingMs ?? 0) > 100 ? 'warn' : 'green'} />
-          <p className="resource-foot">Отклик DNS каждые 2 секунды · меньше — лучше</p>
+          <p className="resource-foot">Замер каждые 2 с · пинг туннеля — на карточках VPN</p>
+        </div>
+
+        <div className="resource-card adblock-stats-card" data-testid="adblock-stats-card">
+          <div className="resource-head"><Ban /><span>Заблокировано рекламы</span></div>
+          <div className="adblock-periods">
+            <div className="adblock-period"><strong>{stats?.last1h ?? 0}</strong><span>за 1 час</span></div>
+            <div className="adblock-period"><strong>{stats?.last24h ?? 0}</strong><span>за 24 ч</span></div>
+            <div className="adblock-period"><strong>{stats?.week ?? 0}</strong><span>за неделю</span></div>
+          </div>
+          {stats && stats.topDevices.length > 0 ? <div className="adblock-top-mini">
+            {stats.topDevices.slice(0, 3).map((dev, idx) => <div className="adblock-top-row" key={dev.ip}>
+              <span>{idx + 1}. {dev.name || dev.ip}</span><b>{dev.count}</b>
+            </div>)}
+          </div> : <p className="resource-foot">Топ-3 устройств появится после первых блокировок</p>}
         </div>
       </div>
     </div>

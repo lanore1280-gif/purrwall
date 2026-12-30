@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router'
-import { Activity, Cable, CheckCircle2, ChevronDown, CircleGauge, Database as Dns, FlaskConical, Laptop, ListFilter, Menu, Moon, Pause, Play, RefreshCw, RotateCcw, Save, Settings, ShieldCheck, Sun, X, Zap } from 'lucide-react'
+import { Activity, Ban, Cable, CheckCircle2, ChevronDown, CircleGauge, Database as Dns, FlaskConical, Laptop, ListFilter, Menu, Moon, Pause, Play, RefreshCw, RotateCcw, Save, Settings, Shield, ShieldCheck, Sun, X, Zap } from 'lucide-react'
 import { usePurrwall } from '@/hooks/usePurrwall'
 import { useTheme, type Theme } from '@/hooks/useTheme'
 import type { DashboardContext } from '@/hooks/useDashboard'
@@ -10,6 +10,8 @@ import Overview from '@/pages/Overview'
 import Proxies from '@/pages/Proxies'
 import Routing from '@/pages/Routing'
 import DnsPage from '@/pages/Dns'
+import DohPage from '@/pages/Doh'
+import AdBlockPage from '@/pages/AdBlock'
 import Clients from '@/pages/Clients'
 import Diagnostics from '@/pages/Diagnostics'
 import SettingsPage from '@/pages/Settings'
@@ -20,6 +22,8 @@ const navigation = [
   { to: '/proxies', label: 'Прокси', icon: Cable },
   { to: '/routing', label: 'Маршрутизация', icon: ListFilter },
   { to: '/dns', label: 'DNS', icon: Dns },
+  { to: '/doh', label: 'DNS over HTTPS', icon: Shield },
+  { to: '/adblock', label: 'Блокировка рекламы', icon: Ban },
   { to: '/clients', label: 'Клиенты', icon: Laptop },
   { to: '/diagnostics', label: 'Диагностика', icon: Activity },
   { to: '/settings', label: 'Настройки', icon: Settings },
@@ -30,6 +34,8 @@ const titles: Record<string, [string, string]> = {
   '/proxies': ['Прокси и группы', 'Узлы, задержка и политика выбора маршрута'],
   '/routing': ['Маршрутизация', 'Правила обрабатываются сверху вниз'],
   '/dns': ['DNS', 'Разрешение имён и защита от утечек запросов'],
+  '/doh': ['DNS over HTTPS', 'Шифрованный DNS для телефонов, планшетов и браузеров · профиль для iOS и инструкции'],
+  '/adblock': ['Блокировка рекламы', 'Фильтрация рекламы, трекеров и вредоносных доменов на уровне DNS'],
   '/clients': ['Клиенты', 'Активные устройства и их маршруты'],
   '/diagnostics': ['Диагностика', 'Проверки конфигурации и сетевого пути'],
   '/settings': ['Настройки', 'Служба, прозрачный прокси и безопасность'],
@@ -64,7 +70,7 @@ function Shell() {
         {navigation.map(({ to, label, icon: Icon }) => <NavLink key={to} to={to} end={to === '/'} onClick={() => { setMenuOpen(false); setServiceOpen(false) }}><Icon /><span>{label}</span>{to === '/proxies' && snapshot && <span className="nav-count">{snapshot.proxies.filter((item) => item.protocol !== 'direct').length}</span>}</NavLink>)}
       </nav>
       <div className="sidebar-bottom">
-        <div className="router-card"><span className="router-icon"><Zap /></span><div><strong>OpenWrt Gateway</strong><span>192.168.1.1</span></div><span className="online-pin" /></div>
+        <div className="router-card"><div className="router-icon"><Zap /></div><div><strong>OpenWrt Gateway</strong><span>192.168.1.1</span></div><span className="online-pin" /></div>
         <div className="build-label">PURRWALL · OPENWRT</div>
       </div>
     </aside>
@@ -86,12 +92,13 @@ function Shell() {
       </div>
 
       <main id="main-content" className="main-content">
-        <div className="page-heading"><div><div className="heading-line"><h1>{title}</h1>{stale && <span className="stale-badge">Данные устарели</span>}</div><p>{subtitle}</p></div><div className="page-actions">
-          <button className="button button-secondary" onClick={() => void call('validate')} disabled={!snapshot || busy !== null}><ShieldCheck />{busy === 'validate' ? 'Проверка…' : 'Проверить'}</button>
-          {snapshot?.dirty && <button className="button button-ghost" onClick={() => void call('revert')} disabled={busy !== null}><RotateCcw />Отменить</button>}
-          <button className="button button-secondary" onClick={() => void call('save')} disabled={!snapshot?.dirty || busy !== null}><Save />Сохранить</button>
-          <button className="button button-primary" onClick={() => void call('apply')} disabled={!snapshot || busy !== null}><Zap />{busy === 'apply' ? 'Применение…' : 'Сохранить и применить'}</button>
-        </div></div>
+        <div className="page-heading"><div><div className="heading-line"><h1>{title}</h1>{stale && <span className="stale-badge">Данные устарели</span>}</div><p>{subtitle}</p></div>{!['/', '/adblock', '/doh', '/dns'].includes(location.pathname) && <div className="page-actions">
+          <button className="button button-secondary" onClick={() => void call('validate')} disabled={!snapshot || busy !== null || snapshot?.applyJob?.running}><ShieldCheck />{busy === 'validate' ? 'Проверка…' : 'Проверить'}</button>
+          {snapshot?.dirty && <button className="button button-ghost" onClick={() => void call('revert')} disabled={busy !== null || snapshot?.applyJob?.running}><RotateCcw />Отменить</button>}
+          <button className="button button-secondary" onClick={() => void call('save')} disabled={!snapshot?.dirty || busy !== null || snapshot?.applyJob?.running}><Save />Сохранить</button>
+          <button className="button button-primary" onClick={() => void call('apply')} disabled={!snapshot || busy !== null || snapshot?.applyJob?.running}><Zap />{busy === 'apply' || snapshot?.applyJob?.running ? 'Применение…' : 'Сохранить и применить'}</button>
+        </div>}</div>
+        {snapshot?.applyJob?.running && <div className="apply-job-banner" role="status"><RefreshCw className="apply-spin" /><div><strong>Применяем изменения на роутере…</strong><span>{snapshot.applyJob.stage || 'Страница обновится автоматически — можно продолжать смотреть разделы.'}</span></div></div>}
         {error && snapshot && <div className="inline-alert"><span>{error}</span><button onClick={() => void refresh()}>Обновить</button></div>}
         {notice && <div className={notice.error ? 'toast toast-error' : 'toast'} role="status">{notice.error ? <X /> : <CheckCircle2 />}<span>{notice.text}</span></div>}
         {loading && !snapshot ? <div className="initial-loading"><Spinner label="Получаем состояние маршрутизатора" /></div> : !snapshot ? <ErrorState message={error ?? 'Снимок состояния не получен'} retry={() => void refresh()} /> : <Outlet context={dashboard satisfies DashboardContext} />}
@@ -102,5 +109,5 @@ function Shell() {
 }
 
 export default function App() {
-  return <Routes><Route element={<Shell />}><Route index element={<Overview />} /><Route path="proxies" element={<Proxies />} /><Route path="routing" element={<Routing />} /><Route path="dns" element={<DnsPage />} /><Route path="clients" element={<Clients />} /><Route path="diagnostics" element={<Diagnostics />} /><Route path="settings" element={<SettingsPage />} /><Route path="*" element={<Navigate to="/" replace />} /></Route></Routes>
+  return <Routes><Route element={<Shell />}><Route index element={<Overview />} /><Route path="proxies" element={<Proxies />} /><Route path="routing" element={<Routing />} /><Route path="dns" element={<DnsPage />} /><Route path="doh" element={<DohPage />} /><Route path="adblock" element={<AdBlockPage />} /><Route path="clients" element={<Clients />} /><Route path="diagnostics" element={<Diagnostics />} /><Route path="settings" element={<SettingsPage />} /><Route path="*" element={<Navigate to="/" replace />} /></Route></Routes>
 }

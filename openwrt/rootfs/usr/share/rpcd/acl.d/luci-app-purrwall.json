@@ -5,7 +5,8 @@
       "ubus": {
         "purrwall": [
           "snapshot",
-          "traffic"
+          "traffic",
+          "adblock_check"
         ]
       }
     },
@@ -40,7 +41,15 @@
           "delete_amneziawg",
           "check_updates",
           "update_meow",
-          "update_purrwall"
+          "update_purrwall",
+          "update_adblock",
+          "adblock_refresh",
+          "adblock_check",
+          "set_doh",
+          "amnezia_premium_login",
+          "amnezia_premium_catalog",
+          "amnezia_premium_import",
+          "amnezia_premium_revoke", "amnezia_premium_switch", "amnezia_premium_clear", "dns_probe"
         ]
       }
     }

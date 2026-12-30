@@ -67,10 +67,192 @@ pub fn handle_rpc(method: &str, input: &[u8]) -> Value {
         Ok(server) => server,
         Err(error) => return error_value(RpcError::new("INIT_ERROR", redact_safe(&error.to_string(), &[]))),
     };
-    match server.dispatch(method, &params) {
-        Ok(value) => value,
-        Err(error) => error_value(error),
+    if method == "apply" {
+        return handle_async_apply(&mut server);
     }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.dispatch(method, &params))) {
+        Ok(Ok(value)) => value,
+        Ok(Err(error)) => error_value(error),
+        Err(_) => error_value(RpcError::new("INTERNAL_ERROR", "внутренняя ошибка при выполнении операции — состояние защищено, повторите действие")),
+    }
+}
+
+type ApplyJob = crate::adblock::AdblockJobState;
+
+fn apply_job_path(working_dir: &Path) -> PathBuf { working_dir.join("apply-job.json") }
+
+fn read_apply_job(working_dir: &Path) -> Option<ApplyJob> {
+    fs::read(apply_job_path(working_dir)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+fn write_apply_job(working_dir: &Path, job: &ApplyJob) {
+    if let Ok(bytes) = serde_json::to_vec(job) {
+        let _ = write_json_atomic(&apply_job_path(working_dir), &bytes);
+    }
+}
+
+fn spawn_background_apply(wd: &Path) -> std::result::Result<(), RpcError> {
+    write_apply_job(wd, &ApplyJob {
+        running: true, done: false, percent: 3,
+        stage: "Фоновое применение конфигурации запущено…".to_owned(),
+        error: None, updated_epoch: now_unix(),
+    });
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/purrwall"));
+    if let Err(e) = Command::new(exe).arg("apply-worker")
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn()
+    {
+        write_apply_job(wd, &ApplyJob {
+            running: false, done: false, percent: 0,
+            stage: "Не удалось запустить фоновое применение".to_owned(),
+            error: Some(e.to_string()), updated_epoch: now_unix(),
+        });
+        return Err(RpcError::new("APPLY_SPAWN_FAILED", format!("не удалось запустить фоновый процесс: {e}")));
+    }
+    Ok(())
+}
+
+fn handle_async_apply(server: &mut RpcServer) -> Value {
+    let wd = PathBuf::from(&server.settings.working_dir);
+    let now = now_unix();
+    if let Some(existing) = read_apply_job(&wd) {
+        if existing.running && now.saturating_sub(existing.updated_epoch) < 300 {
+            return json!({
+                "message": "Изменения уже применяются в фоне — дождитесь завершения",
+                "snapshot": server.dispatch("snapshot", &json!({})).unwrap_or(Value::Null),
+            });
+        }
+    }
+    if let Err(e) = spawn_background_apply(&wd) {
+        return error_value(e);
+    }
+    json!({
+        "message": "Применение запущено в фоне (обычно 20–40 сек) — статус обновится автоматически",
+        "snapshot": server.dispatch("snapshot", &json!({})).unwrap_or(Value::Null),
+    })
+}
+
+/// Runs `/etc/init.d/purrwall restart` with PURRWALL_APPLY removed so the full startup
+/// path (`recover`, `gateway apply`, `awg sync`, `meow -t`, procd respawn) executes cleanly.
+/// Bounded at 120s; returns true on exit status success.
+fn run_forced_service_restart(wd: &Path) -> bool {
+    let mut child = match Command::new("/etc/init.d/purrwall")
+        .arg("restart")
+        .env_remove("PURRWALL_APPLY")
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    for _ in 0..120u32 {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                write_apply_job(wd, &ApplyJob {
+                    running: true, done: false, percent: 88,
+                    stage: "Служба PurrWall перезапускается — поднимаем интерфейс и Meow…".to_owned(),
+                    error: None, updated_epoch: now_unix(),
+                });
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+            }
+            Err(_) => return false,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
+}
+
+pub fn run_apply_worker(settings: ServiceSettings) -> std::result::Result<(), String> {
+    let wd = PathBuf::from(&settings.working_dir);
+    write_apply_job(&wd, &ApplyJob {
+        running: true, done: false, percent: 20,
+        stage: "Проверка кандидата Meow и перезапуск службы…".to_owned(),
+        error: None, updated_epoch: now_unix(),
+    });
+    let mut server = RpcServer::new(settings.clone(), PathBuf::from("/etc/config/purrwall")).map_err(|e| e.to_string())?;
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> std::result::Result<Value, RpcError> {
+        // A user RPC may still hold rpc-operation.lock for a few seconds; wait for it
+        // instead of failing this background apply immediately with BUSY.
+        let mut last_busy: Option<RpcError> = None;
+        for attempt in 0..60u32 {
+            match server.dispatch("apply", &json!({})) {
+                Ok(v) => return Ok(v),
+                Err(e) if e.code == "BUSY" => {
+                    last_busy = Some(e);
+                    write_apply_job(&wd, &ApplyJob {
+                        running: true, done: false, percent: (10 + (attempt.min(40) / 4)) as u8,
+                        stage: "Ожидание завершения текущей операции на роутере…".to_owned(),
+                        error: None, updated_epoch: now_unix(),
+                    });
+                    std::thread::sleep(std::time::Duration::from_millis(1000));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_busy.unwrap_or_else(|| RpcError::new("BUSY", "apply queue timeout")))
+    }));
+    match outcome {
+        Ok(Ok(val)) => {
+            let mut msg = val.get("message").and_then(Value::as_str).unwrap_or("Изменения применены").to_owned();
+            let pending_path = wd.join("pending-select.json");
+            // For a region switch, a plain Meow reload is not enough for a newly created
+            // netifd AmneziaWG interface to pass traffic: run a full PurrWall service restart
+            // (gateway apply + awg sync + clean procd Meow start) BEFORE selecting the proxy.
+            let needs_restart = fs::read_to_string(&pending_path).ok()
+                .and_then(|r| serde_json::from_str::<Value>(&r).ok())
+                .and_then(|v| v.get("restartService").and_then(Value::as_bool))
+                .unwrap_or(false);
+            if needs_restart {
+                write_apply_job(&wd, &ApplyJob {
+                    running: true, done: false, percent: 85,
+                    stage: "Принудительная перезагрузка службы PurrWall для запуска нового туннеля…".to_owned(),
+                    error: None, updated_epoch: now_unix(),
+                });
+                let restarted = run_forced_service_restart(&wd);
+                if restarted {
+                    msg.push_str(", служба PurrWall перезапущена");
+                } else {
+                    msg.push_str(", перезапуск службы занял слишком много времени — проверьте туннель");
+                }
+            }
+            if let Ok(raw) = fs::read_to_string(&pending_path) {
+                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                    let created = v.get("createdEpoch").and_then(Value::as_i64).unwrap_or(0);
+                    if now_unix().saturating_sub(created.max(0) as u64) < 600 {
+                        for _ in 0..25u32 {
+                            match server.dispatch("select_proxy", &v) {
+                                Ok(_) => { msg.push_str(" — выбранный регион активирован"); break; }
+                                Err(_) => std::thread::sleep(std::time::Duration::from_millis(1000)),
+                            }
+                        }
+                    }
+                    let _ = fs::remove_file(&pending_path);
+                }
+            }
+            write_apply_job(&wd, &ApplyJob { running: false, done: true, percent: 100, stage: msg, error: None, updated_epoch: now_unix() });
+        }
+        Ok(Err(err)) => {
+            if let Ok(mut meta) = server.meta() {
+                if meta.applying { meta.applying = false; let _ = server.save_meta(&meta); }
+            }
+            write_apply_job(&wd, &ApplyJob {
+                running: false, done: false, percent: 0,
+                stage: "Применение не завершено — выполнено восстановление прежней конфигурации".to_owned(),
+                error: Some(err.message), updated_epoch: now_unix(),
+            });
+        }
+        Err(_) => {
+            write_apply_job(&wd, &ApplyJob {
+                running: false, done: false, percent: 0,
+                stage: "Внутренняя ошибка фонового применения".to_owned(),
+                error: Some("internal panic in apply worker".to_owned()), updated_epoch: now_unix(),
+            });
+        }
+    }
+    let _ = server.touch_sequence();
+    Ok(())
 }
 
 fn error_value(error: RpcError) -> Value {
@@ -142,6 +324,95 @@ pub struct DnsSettingsDto {
     pub nameservers: Vec<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AdblockInputDto {
+    pub enabled: bool,
+    #[serde(default = "default_adblock_preset")] pub list: String,
+    #[serde(default, alias = "extra_lists")] pub extra_lists: Vec<String>,
+    #[serde(default = "default_true_bool", alias = "auto_update")] pub auto_update: bool,
+    #[serde(default, alias = "allow_domains")] pub allow_domains: Value,
+    #[serde(default, alias = "block_domains")] pub block_domains: Value,
+}
+
+fn default_adblock_preset() -> String { "pro".to_owned() }
+
+/// Runs inside detached `purrwall adblock-worker <0|1>` child process.
+/// Has no ubus/rpcd 30s timeout, so list downloads and `meow -t` can finish safely.
+pub fn run_adblock_worker(settings: ServiceSettings, force: bool) -> std::result::Result<(), String> {
+    let working_dir = PathBuf::from(&settings.working_dir);
+    let write_job = |running: bool, done: bool, percent: u8, stage: &str, error: Option<String>| {
+        crate::adblock::write_adblock_job(&working_dir, &crate::adblock::AdblockJobState {
+            running, done, percent, stage: stage.to_owned(), error, updated_epoch: now_unix(),
+        });
+    };
+    let mut server = RpcServer::new(settings.clone(), PathBuf::from("/etc/config/purrwall"))
+        .map_err(|e| e.to_string())?;
+
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> std::result::Result<(), String> {
+        let meta = server.meta().map_err(|e| e.to_string())?;
+        let candidate = server.candidate_config(&meta).map_err(|e| e.to_string())?;
+        let target = candidate.adblock.clone();
+        let cb = |percent: u8, stage: &str| write_job(true, false, percent, stage, None);
+        let st = crate::adblock::build_lists_now(&settings, &target, force, true, Some(&cb))?;
+
+        let has_draft = server.meta().map_err(|e| e.to_string())?.draft.is_some();
+        if !has_draft && target.enabled && crate::adblock::running_config_has_adblock(&settings) {
+            write_job(true, false, 88, "Обновление списков в памяти Meow без перезапуска службы…", None);
+            if let Ok(client) = MeowClient::new(&candidate) {
+                if crate::adblock::hot_refresh_meow(&client).is_ok() {
+                    write_job(false, true, 100, &format!("Списки обновлены в Meow без перезапуска · {} доменов в блокировке", st.count), None);
+                    let _ = server.touch_sequence();
+                    return Ok(());
+                }
+            }
+        }
+
+        write_job(true, false, 86, "Проверка конфигурации Meow (-t) и применение на роутере…", None);
+        let applied = server.dispatch("apply", &json!({})).map_err(|e| e.message)?;
+        let count = applied["snapshot"]["adblock"]["count"].as_u64().unwrap_or(st.count as u64);
+        let enabled = applied["snapshot"]["adblock"]["enabled"].as_bool().unwrap_or(target.enabled);
+        if enabled {
+            write_job(false, true, 100, &format!("Готово — блокировка рекламы активна · {} доменов", count), None);
+        } else {
+            write_job(false, true, 100, "Блокировка рекламы выключена и конфигурация применена", None);
+        }
+        Ok(())
+    }));
+
+    // Defense in depth: never leave a stale applying flag behind after a worker.
+    if let Ok(mut meta) = server.meta() {
+        if meta.applying {
+            meta.applying = false;
+            let _ = server.save_meta(&meta);
+        }
+    }
+    let _ = server.touch_sequence();
+
+    match run {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(message)) => {
+            write_job(false, false, 0, "Операция с блокировщиком рекламы не завершена — прежняя конфигурация сохранена", Some(message.clone()));
+            Err(message)
+        }
+        Err(_) => {
+            let msg = "внутренняя ошибка фонового процесса — прежняя конфигурация сохранена".to_owned();
+            write_job(false, false, 0, "Внутренняя ошибка фонового процесса", Some(msg.clone()));
+            Err(msg)
+        }
+    }
+}
+
+fn adblock_domains_field(value: &Value) -> std::result::Result<Vec<String>, RpcError> {
+    match value {
+        Value::Null => Ok(Vec::new()),
+        Value::String(text) => Ok(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect()),
+        Value::Array(items) => items.iter().map(|item| item.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+            .ok_or_else(|| RpcError::new("INVALID_PARAMS", "domains must be strings"))).collect(),
+        _ => Err(RpcError::new("INVALID_PARAMS", "domains must be an array of strings or newline text")),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct SubscriptionInput {
@@ -197,12 +468,24 @@ impl MeowClient {
         })
     }
 
-    fn with_timeout(mut self, timeout: Duration) -> Self {
+    pub(crate) fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout.max(Duration::from_millis(200));
         self
     }
 
+    pub(crate) fn from_parts(address: &str, secret: String, timeout: Duration) -> Result<Self> {
+        Ok(Self {
+            address: address.parse().map_err(|_| Error::Message("Meow controller address must be a numeric socket address".to_owned()))?,
+            secret,
+            timeout: timeout.max(Duration::from_millis(200)),
+        })
+    }
+
     pub fn get(&self, path: &str) -> Result<(u16, Value)> { self.request("GET", path, None) }
+
+    pub fn patch(&self, path: &str, body: &Value) -> Result<(u16, Value)> {
+        self.request("PATCH", path, Some(&serde_json::to_vec(body)?))
+    }
 
     pub fn put(&self, path: &str, body: &Value) -> Result<(u16, Value)> {
         self.request("PUT", path, Some(&serde_json::to_vec(body)?))
@@ -358,8 +641,12 @@ impl RpcServer {
             return Ok(json!({ "traffic": self.traffic(None), "router": { "dnsServer": server, "dnsPingMs": ping } }));
         }
         let _lock = OperationLock::acquire(&Path::new(&self.settings.working_dir).join("rpc-operation.lock"))?;
+        // Holding non-blocking flock proves no other RPC process is alive: a leftover
+        // `applying: true` flag came from an interrupted process and must self-heal.
         if self.meta().map_err(RpcError::from)?.applying {
-            return Err(RpcError::new("BUSY", "an apply is currently in progress"));
+            let mut meta = self.meta().map_err(RpcError::from)?;
+            meta.applying = false;
+            self.save_meta(&meta).map_err(RpcError::from)?;
         }
         self.dispatch_locked(method, params)
     }
@@ -393,6 +680,17 @@ impl RpcServer {
             "check_updates" => self.check_updates(params),
             "update_meow" => self.update_meow_rpc(),
             "update_purrwall" => self.update_purrwall_rpc(),
+            "update_adblock" => self.update_adblock(params),
+            "set_doh" => self.set_doh(params),
+            "amnezia_premium_login" => self.amnezia_premium_login(params),
+            "amnezia_premium_catalog" => self.amnezia_premium_catalog(params),
+            "amnezia_premium_import" => self.amnezia_premium_import(params),
+            "amnezia_premium_revoke" => self.amnezia_premium_revoke(params),
+            "amnezia_premium_switch" => self.amnezia_premium_switch(params),
+            "amnezia_premium_clear" => self.amnezia_premium_clear(params),
+            "dns_probe" => self.dns_probe(params),
+            "adblock_refresh" => self.adblock_refresh(params),
+            "adblock_check" => self.adblock_check(params),
             _ => Err(RpcError::new("METHOD_NOT_FOUND", format!("unknown PurrWall RPC method '{method}'"))),
         }
     }
@@ -826,6 +1124,27 @@ impl RpcServer {
         })
     }
 
+    fn dns_probe(&mut self, params: &Value) -> std::result::Result<Value, RpcError> {
+        let servers: Vec<String> = match params.get("servers").and_then(Value::as_array) {
+            Some(arr) => {
+                if arr.len() > crate::dns_priority::MAX_DNS_SERVERS {
+                    return Err(RpcError::new("INVALID_PARAMS", "Можно проверить не более 16 DNS-серверов за один раз"));
+                }
+                arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
+            }
+            None => self.candidate_config(&self.meta().map_err(RpcError::from)?).map_err(RpcError::from)?.dns.nameserver,
+        };
+        for s in &servers {
+            crate::dns_priority::validate_server_entry(s).map_err(|e| RpcError::new("INVALID_PARAMS", e))?;
+        }
+        if servers.is_empty() {
+            return Err(RpcError::new("INVALID_PARAMS", "Добавьте хотя бы один DNS-сервер для проверки пинга"));
+        }
+        let results = crate::dns_priority::probe_many_parallel(&servers, 2_800);
+        let ok_count = results.iter().filter(|r| r.get("ok").and_then(Value::as_bool).unwrap_or(false)).count();
+        Ok(json!({ "message": format!("Проверка DNS: отвечают {ok_count} из {}", servers.len()), "dnsProbe": results }))
+    }
+
     fn update_dns(&mut self, params: &Value) -> std::result::Result<Value, RpcError> {
         let input: DnsSettingsDto = serde_json::from_value(params.get("dns").cloned().ok_or_else(|| RpcError::new("INVALID_PARAMS", "dns is required"))?)
             .map_err(|error| RpcError::new("INVALID_PARAMS", format!("invalid dns DTO: {error}")))?;
@@ -839,10 +1158,123 @@ impl RpcServer {
             listen: input.listen,
             enhanced_mode: if input.mode == "fake-ip" { DnsMode::FakeIp } else { DnsMode::RedirHost },
             fake_ip_range: input.fake_ip_range,
-            nameserver: input.nameservers,
+            nameserver: crate::dns_priority::normalize_servers(&input.nameservers)
+                .map_err(|e| RpcError::new("INVALID_DNS", e))?,
         };
+        if input.enabled && config.dns.nameserver.is_empty() {
+            return Err(RpcError::new("INVALID_DNS", "Добавьте хотя бы один DNS-сервер через кнопку «+ Добавить»"));
+        }
+        if config.dns.nameserver.is_empty() {
+            config.dns.nameserver = vec!["1.1.1.1".to_owned(), "8.8.8.8".to_owned()];
+        }
         validate(&config).map_err(|error| self.safe_error(&config, &error))?;
-        self.save_draft_and_result(&config, "DNS сохранён в черновике")
+        let count = config.dns.nameserver.len();
+        self.save_draft_and_result(&config, format!("Список DNS сохранён ({count} сервера, приоритет сверху вниз)"))
+    }
+
+    fn set_doh(&mut self, params: &Value) -> std::result::Result<Value, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        struct DohInput {
+            #[serde(default)] enabled: Option<bool>,
+            #[serde(default)] http_port: Option<u16>,
+            #[serde(default)] https_port: Option<u16>,
+            #[serde(default, alias = "server_url")] server_url: Option<String>,
+            #[serde(default, alias = "client_ip")] client_ip: Option<String>,
+        }
+        // ubus (LuCI /ubus) injects `ubus_rpc_session` into params — strip it everywhere.
+        let mut clean = params.clone();
+        if let Some(map) = clean.as_object_mut() {
+            map.remove("ubus_rpc_session");
+            if let Some(doh_map) = map.get_mut("doh").and_then(Value::as_object_mut) {
+                doh_map.remove("ubus_rpc_session");
+            }
+        }
+        let raw = clean.get("doh").cloned().unwrap_or(clean);
+        let input: DohInput = serde_json::from_value(raw).map_err(|e| RpcError::new("INVALID_PARAMS", format!("invalid doh input: {e}")))?;
+        let mut base = self.base_config().map_err(RpcError::from)?;
+        let prev = base.doh.clone();
+        let cfg = purrwall_core::doh::DohConfig {
+            enabled: input.enabled.unwrap_or(prev.enabled),
+            http_port: input.http_port.unwrap_or(prev.http_port),
+            https_port: input.https_port.unwrap_or(prev.https_port),
+            server_url: input.server_url.unwrap_or(prev.server_url),
+            client_ip: input.client_ip.unwrap_or(prev.client_ip).trim().to_owned(),
+        };
+        base.doh = cfg.clone();
+        validate(&base).map_err(|e| self.safe_error(&base, &e))?;
+        // Record in ConfigStore's active generation without restarting Meow (DoH is a separate server).
+        self.store.confirm_running(&base).map_err(RpcError::from)?;
+        crate::doh::sync_doh_service(&self.settings, &cfg).map_err(|e| RpcError::new("DOH_SERVICE_FAILED", e))?;
+        let mut meta = self.meta().map_err(RpcError::from)?;
+        if let Some(draft) = meta.draft.as_mut() {
+            draft.doh = cfg.clone();
+            self.save_meta(&meta).map_err(RpcError::from)?;
+        }
+        let msg = if cfg.enabled { format!("DNS over HTTPS включён: {}", cfg.effective_server_url(&crate::doh::lan_ip())) } else { "DNS over HTTPS выключен".to_owned() };
+        self.result(msg, "success")
+    }
+
+    fn update_adblock(&mut self, params: &Value) -> std::result::Result<Value, RpcError> {
+        let raw = params.get("adblock").cloned().unwrap_or_else(|| params.clone());
+        let dto: AdblockInputDto = serde_json::from_value(raw)
+            .map_err(|e| RpcError::new("INVALID_PARAMS", format!("invalid adblock DTO: {e}")))?;
+        let allow = adblock_domains_field(&dto.allow_domains)?;
+        let block = adblock_domains_field(&dto.block_domains)?;
+        let norm = purrwall_core::adblock::AdblockConfig {
+            enabled: dto.enabled, list: dto.list, extra_lists: dto.extra_lists,
+            auto_update: dto.auto_update, allow_domains: allow, block_domains: block,
+        }.normalized().map_err(|e| RpcError::new("INVALID_PARAMS", e))?;
+        let meta = self.meta()?;
+        let mut config = self.candidate_config(&meta)?;
+        config.adblock = norm;
+        validate(&config).map_err(|e| self.safe_error(&config, &e))?;
+        self.save_draft_and_result(&config, if config.adblock.enabled {
+            "Блокировка рекламы сохранена в черновике — нажмите «Сохранить и применить»"
+        } else {
+            "Настройки блокировки рекламы сохранены в черновике"
+        })
+    }
+
+    fn adblock_refresh(&mut self, params: &Value) -> std::result::Result<Value, RpcError> {
+        // Never download or apply lists inside a synchronous ubus/rpcd call: the
+        // external 30s timeout kills the plugin process. Run a detached worker.
+        let force = params.get("force").and_then(Value::as_bool).unwrap_or(false);
+        if params.get("adblock").is_some() {
+            self.update_adblock(params)?;
+        }
+        let working_dir = PathBuf::from(&self.settings.working_dir);
+        if let Some(existing) = crate::adblock::read_adblock_job(&working_dir) {
+            if existing.running && now_unix() < existing.updated_epoch.saturating_add(900) {
+                return self.result("Обновление списков блокировки уже выполняется — следите за шкалой прогресса", "info");
+            }
+        }
+        crate::adblock::write_adblock_job(&working_dir, &crate::adblock::AdblockJobState {
+            running: true, done: false, percent: 3,
+            stage: "Запуск фоновой загрузки списков…".to_owned(),
+            error: None, updated_epoch: now_unix(),
+        });
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/purrwall"));
+        let spawn_res = Command::new(exe)
+            .arg("adblock-worker").arg(if force { "1" } else { "0" })
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .spawn();
+        if let Err(error) = spawn_res {
+            crate::adblock::write_adblock_job(&working_dir, &crate::adblock::AdblockJobState {
+                running: false, done: false, percent: 0,
+                stage: "Не удалось запустить фоновый процесс".to_owned(),
+                error: Some(error.to_string()), updated_epoch: now_unix(),
+            });
+            return Err(RpcError::new("ADBLOCK_SPAWN_FAILED", format!("не удалось запустить фоновый процесс: {error}")));
+        }
+        self.result("Фоновая загрузка и применение списков запущены — ход отображается на шкале прогресса", "info")
+    }
+
+    fn adblock_check(&mut self, params: &Value) -> std::result::Result<Value, RpcError> {
+        let input = params.get("domain").and_then(Value::as_str).unwrap_or("");
+        let meta = self.meta()?;
+        let candidate = self.candidate_config(&meta)?;
+        Ok(crate::adblock::check_domain(&self.settings, &candidate.adblock, input))
     }
 
     fn mutate_config(&mut self, message: &str, change: impl FnOnce(AppConfig) -> Result<AppConfig>) -> std::result::Result<Value, RpcError> {
@@ -1070,6 +1502,26 @@ impl RpcServer {
             }
         }
         let trimmed = content.trim_start();
+        if trimmed.starts_with("vpn://") {
+            if let Ok((value, _)) = purrwall_core::amneziawg::decode_vpn_json(trimmed) {
+                if purrwall_core::amneziawg::is_premium_subscription_value(&value) {
+                    if params.get("countryCode").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).is_some() {
+                        let mut p = params.clone();
+                        if let Some(obj) = p.as_object_mut() { obj.insert("key".to_owned(), json!(trimmed)); }
+                        return self.amnezia_premium_import(&p);
+                    }
+                    // Bare subscription key pasted into generic import: fetch non-consuming catalog
+                    // so the UI shows countries and slot quota without spending a slot blindly.
+                    let mirror = params.get("mirrorUrl").and_then(Value::as_str).unwrap_or("");
+                    crate::amnezia_premium::login_and_store(&self.settings, trimmed, mirror)
+                        .map_err(|e| RpcError::new("AMNEZIA_PREMIUM_LOGIN_FAILED", redact_safe(&e, &[trimmed.to_owned()])))?;
+                    self.touch_sequence().map_err(RpcError::from)?;
+                    let mut res = self.result("Ключ подписки Amnezia Premium распознан — выберите страну ниже и нажмите «Добавить»", "success")?;
+                    if let Some(obj) = res.as_object_mut() { obj.insert("premiumCatalogLoaded".to_owned(), json!(true)); }
+                    return Ok(res);
+                }
+            }
+        }
         let is_vpn = match format {
             "vpn" => true,
             "conf" => false,
@@ -1082,6 +1534,15 @@ impl RpcServer {
         };
         let base_for_redact = self.base_config().unwrap_or_else(|_| AppConfig::example());
         let mut profile = profile.map_err(|error| self.safe_error(&base_for_redact, &error))?;
+        if profile.country_code.is_none() {
+            if let Some(cc) = params.get("countryCode").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                profile.country_code = Some(cc.chars().take(2).collect::<String>().to_uppercase());
+            }
+        }
+        self.push_amneziawg_profile(profile, params)
+    }
+
+    fn push_amneziawg_profile(&mut self, mut profile: purrwall_core::amneziawg::AmneziaWgProfile, params: &Value) -> std::result::Result<Value, RpcError> {
         let meta = self.meta().map_err(RpcError::from)?;
         let mut config = self.candidate_config(&meta).map_err(RpcError::from)?;
 
@@ -1130,6 +1591,231 @@ impl RpcServer {
         config.amneziawg.push(profile);
         validate(&config).map_err(|error| self.safe_error(&config, &error))?;
         self.save_draft_and_result(&config, format!("AmneziaWG регион {unique_name} добавлен в черновик. Нажмите «Сохранить и применить», затем регион переключается мгновенно."))
+    }
+
+    fn premium_param_mirror(params: &Value) -> String {
+        params.get("mirrorUrl").and_then(Value::as_str).unwrap_or("").to_owned()
+    }
+
+    fn amnezia_premium_login(&mut self, params: &Value) -> std::result::Result<Value, RpcError> {
+        let key = params.get("key").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| crate::amnezia_premium::read_stored_key(&self.settings))
+            .ok_or_else(|| RpcError::new("INVALID_PARAMS", "Вставьте ключ подписки Amnezia Premium, начинающийся с vpn://"))?;
+        let mirror = Self::premium_param_mirror(params);
+        let key_for_redact = key.clone();
+        let prev_key = crate::amnezia_premium::read_stored_key(&self.settings);
+        if prev_key.as_deref() != Some(key.as_str()) {
+            let _ = fs::remove_file(crate::amnezia_premium::managed_file(&self.settings));
+        }
+        let catalog = crate::amnezia_premium::login_and_store(&self.settings, &key, &mirror)
+            .map_err(|e| RpcError::new("AMNEZIA_PREMIUM_LOGIN_FAILED", redact_safe(&e, &[key_for_redact])))?;
+        self.touch_sequence().map_err(RpcError::from)?;
+        self.result(format!("Подписка {} активна: устройств {}/{} — выберите страну для добавления", catalog.plan_name, catalog.active_device_count, catalog.max_device_count), "success")
+    }
+
+    fn amnezia_premium_catalog(&mut self, params: &Value) -> std::result::Result<Value, RpcError> {
+        let mirror = params.get("mirrorUrl").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let catalog = crate::amnezia_premium::refresh_stored_catalog(&self.settings, mirror)
+            .map_err(|e| RpcError::new("AMNEZIA_PREMIUM_UNAVAILABLE", redact_safe(&e, &[])))?;
+        self.touch_sequence().map_err(RpcError::from)?;
+        self.result(format!("Данные подписки обновлены: устройств {}/{}", catalog.active_device_count, catalog.max_device_count), "success")
+    }
+
+    fn amnezia_premium_import(&mut self, params: &Value) -> std::result::Result<Value, RpcError> {
+        let code_raw = params.get("countryCode").and_then(Value::as_str).unwrap_or("");
+        crate::amnezia_premium::validate_country_code(code_raw).map_err(|e| RpcError::new("INVALID_PARAMS", e))?;
+        let key = params.get("key").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        if let Some(k) = key {
+            // If a new key was passed explicitly and differs from stored, verify/store only after successful download below.
+            let _ = k;
+        }
+        let key_for_redact = key.unwrap_or("").to_owned();
+        let mut profile = crate::amnezia_premium::build_profile_for_country(&self.settings, key, code_raw)
+            .map_err(|e| RpcError::new("AMNEZIA_PREMIUM_CONFIG_FAILED", redact_safe(&e, &[key_for_redact])))?;
+
+        let code_up = code_raw.trim().chars().filter(|c| c.is_ascii_alphabetic()).take(2).collect::<String>().to_uppercase();
+        profile.country_code = Some(code_up);
+        // If explicit key was supplied and no stored key yet, persist it so subsequent refresh/revoke works.
+        if key.is_some() && crate::amnezia_premium::read_stored_key(&self.settings).is_none() {
+            let _ = crate::amnezia_premium::save_stored_key(&self.settings, key.unwrap());
+        }
+        let res = self.push_amneziawg_profile(profile, params)?;
+        // Refresh device counter after issue (best-effort, non-fatal if refresh times out).
+        crate::amnezia_premium::refresh_cache_after_change(&self.settings);
+        Ok(res)
+    }
+
+    fn amnezia_premium_revoke(&mut self, params: &Value) -> std::result::Result<Value, RpcError> {
+        let code_raw = params.get("countryCode").and_then(Value::as_str).unwrap_or("");
+        let code = crate::amnezia_premium::validate_country_code(code_raw).map_err(|e| RpcError::new("INVALID_PARAMS", e))?;
+        let key = crate::amnezia_premium::read_stored_key(&self.settings)
+            .ok_or_else(|| RpcError::new("INVALID_PARAMS", "Ключ подписки не сохранён — сначала загрузите подписку по ключу vpn://"))?;
+        let mirror = crate::amnezia_premium::read_cache(&self.settings).mirror_url;
+        crate::amnezia_premium::revoke_country_config(&self.settings, &key, &code, &mirror)
+            .map_err(|e| RpcError::new("AMNEZIA_PREMIUM_REVOKE_FAILED", redact_safe(&e, &[key])))?;
+        crate::amnezia_premium::refresh_cache_after_change(&self.settings);
+        self.result(format!("Конфигурация страны {code} отозвана у портала — слот подписки освобождён"), "success")
+    }
+
+
+    fn amnezia_premium_clear(&mut self, _params: &Value) -> std::result::Result<Value, RpcError> {
+        crate::amnezia_premium::clear_subscription(&self.settings).map_err(|e| RpcError::new("AMNEZIA_PREMIUM_CLEAR_FAILED", e))?;
+        let _ = fs::remove_file(Path::new(&self.settings.working_dir).join("pending-select.json"));
+        self.touch_sequence().map_err(RpcError::from)?;
+        self.result("Подписка удалена с роутера. Слоты на портале не отзывались, ваши .conf и добавленные туннели сохранены — удалить их можно вручную кнопкой корзины.", "success")
+    }
+
+    fn amnezia_premium_switch(&mut self, params: &Value) -> std::result::Result<Value, RpcError> {
+        use crate::amnezia_premium as amp;
+        let code = amp::validate_country_code(params.get("countryCode").and_then(Value::as_str).unwrap_or(""))
+            .map_err(|e| RpcError::new("INVALID_PARAMS", e))?;
+        let key = amp::read_stored_key(&self.settings)
+            .ok_or_else(|| RpcError::new("INVALID_PARAMS", "Сначала введите ключ подписки и нажмите «Загрузить подписку»"))?;
+        let redact_key = |e: &str| redact_safe(&amp::mask_vpn_tokens(e), std::slice::from_ref(&key));
+
+        let catalog = amp::refresh_stored_catalog(&self.settings, None)
+            .map_err(|e| RpcError::new("AMNEZIA_PREMIUM_UNAVAILABLE", redact_key(&e)))?;
+        let mirror = amp::read_cache(&self.settings).mirror_url;
+
+        let managed = amp::read_managed(&self.settings);
+        let meta = self.meta().map_err(RpcError::from)?;
+        let config = self.candidate_config(&meta).map_err(RpcError::from)?;
+        let base_config = self.base_config().unwrap_or_else(|_| config.clone());
+        let candidate_pos = managed.as_ref().and_then(|m| config.amneziawg.iter().position(|p| p.name == m.profile_name));
+        let profile_ready_in_meow = candidate_pos.is_some() && managed.as_ref().is_some_and(|m| base_config.amneziawg.iter().any(|p| p.name == m.profile_name));
+
+        let plan = amp::plan_switch(&code, &catalog, managed.as_ref(), profile_ready_in_meow)
+            .map_err(|e| RpcError::new("AMNEZIA_SWITCH_NOT_POSSIBLE", e))?;
+
+        if plan.mode == amp::SwitchMode::AlreadyActive {
+            let m = managed.as_ref().unwrap();
+            let mut res = self.select_proxy(&json!({ "group": "VPN", "proxy": m.profile_name }))?;
+            if let Some(obj) = res.as_object_mut() {
+                obj.insert("premiumSwitchedInstant".to_owned(), json!(true));
+                obj.insert("profileName".to_owned(), json!(m.profile_name));
+                obj.insert("message".to_owned(), json!(format!("Мгновенно выбран регион {}", amp::cached_label_for_country(&self.settings, &code).unwrap_or_else(|| code.to_uppercase()))));
+            }
+            return Ok(res);
+        }
+
+        let mirror_for_ops = mirror.clone();
+        let download_new = || amp::build_profile_for_country(&self.settings, Some(&key), &code);
+        let mut revoked_old: Option<String> = None;
+        let profile = match plan.mode {
+            amp::SwitchMode::RevokeThenIssue => {
+                let old = plan.revoke_old_code.clone().unwrap_or_default();
+                amp::revoke_country_config(&self.settings, &key, &old, &mirror_for_ops)
+                    .map_err(|e| RpcError::new("AMNEZIA_PREMIUM_REVOKE_FAILED", format!("Не удалось освободить прежний слот подписки ({old}): {}", redact_key(&e))))?;
+                revoked_old = Some(old.clone());
+                match download_new() {
+                    Ok(p) => p,
+                    Err(e) => {
+                        if let Some(mut m) = managed.clone() {
+                            m.portal_owned_slot = false;
+                            let _ = amp::save_managed(&self.settings, &m);
+                        }
+                        amp::refresh_cache_after_change(&self.settings);
+                        return Err(RpcError::new("AMNEZIA_PREMIUM_SWITCH_PARTIAL",
+                            format!("Слот прежнего региона {old} уже освобождён на портале, но выдача новой страны не удалась: {}. Повторите переключение чуть позже — заново этот слот отзываться не будет.", redact_key(&e))));
+                    }
+                }
+            }
+            _ => download_new().map_err(|e| RpcError::new("AMNEZIA_PREMIUM_CONFIG_FAILED", redact_key(&e)))?,
+        };
+
+        // Replace ONLY our own managed profile. Its name and LuCI interface follow the NEW
+        // country so the user never sees a stale "Premium-PL" tunnel after switching away from PL.
+        // Manual user profiles are never removed, renamed or modified here.
+        let mut profile = profile;
+        let short2_raw: String = code.chars().filter(|c| c.is_ascii_alphabetic()).take(2).collect::<String>().to_uppercase();
+        let short2 = if short2_raw.len() == 2 { short2_raw } else { "PR".to_owned() };
+        profile.country_code = Some(short2.clone());
+        let mut next_config = config;
+        if let Some(m) = &managed {
+            next_config.amneziawg.retain(|p| p.name != m.profile_name);
+            for group in &mut next_config.proxy_groups {
+                group.proxies.retain(|x| x != &m.profile_name);
+            }
+            for rule in &mut next_config.rules {
+                if rule.target == m.profile_name { rule.target = "DIRECT".to_owned(); }
+            }
+        }
+        let base_name = format!("Premium-{short2}");
+        let mut final_name = base_name.clone();
+        let mut n = 2usize;
+        while next_config.proxies.iter().any(|p| p.name() == final_name)
+            || next_config.amneziawg.iter().any(|p| p.name == final_name)
+            || next_config.proxy_groups.iter().any(|g| g.name == final_name)
+        {
+            final_name = format!("{base_name}-{n}");
+            n += 1;
+        }
+        profile.name = final_name.clone();
+        let reserved = |s: &str| matches!(s.to_ascii_lowercase().as_str(), "wan" | "wan6" | "lan" | "loopback" | "eth0" | "eth1" | "br-lan" | "lo");
+        let used_if: BTreeSet<String> = next_config.amneziawg.iter().map(|p| p.interface_name()).collect();
+        let mut final_if = short2.clone();
+        let mut k = 2usize;
+        while reserved(&final_if) || used_if.contains(&final_if) {
+            final_if = format!("{short2}{k}");
+            k += 1;
+        }
+        profile.interface = Some(final_if.clone());
+        next_config.amneziawg.push(profile);
+        purrwall_core::amneziawg::ensure_vpn_group(&mut next_config);
+
+        // Revoke previous manager-owned slot AFTER new config is safely built (IssueThenRevoke).
+        let mut revoke_warning: Option<String> = None;
+        if plan.mode == amp::SwitchMode::IssueThenRevoke {
+            if let Some(old) = &plan.revoke_old_code {
+                if let Err(e) = amp::revoke_country_config(&self.settings, &key, old, &mirror_for_ops) {
+                    revoke_warning = Some(format!("; прежний слот {old} отозвать автоматически не удалось ({}), при желании освободите его вручную в списке ниже", redact_key(&e)));
+                } else {
+                    revoked_old = Some(old.clone());
+                }
+            }
+        }
+
+        amp::refresh_cache_after_change(&self.settings);
+        let refreshed = amp::read_cache(&self.settings);
+        let last_downloaded = refreshed.issued_configs.as_ref()
+            .and_then(|list| list.iter().find(|i| i.source_type == "country_config" && i.country_code.eq_ignore_ascii_case(&code)))
+            .map(|i| i.last_downloaded.clone()).unwrap_or_default();
+
+        let managed_state = amp::ManagedState {
+            country_code: code.clone(),
+            profile_name: final_name.clone(),
+            interface_name: final_if,
+            last_downloaded,
+            portal_owned_slot: !plan.target_already_issued,
+        };
+        amp::save_managed(&self.settings, &managed_state).map_err(|e| RpcError::new("AMNEZIA_PREMIUM_STATE_FAILED", e))?;
+
+        // After background apply restarts Meow, run_apply_worker selects this profile in group VPN.
+        write_json_atomic(
+            &Path::new(&self.settings.working_dir).join("pending-select.json"),
+            &json!({ "group": "VPN", "proxy": final_name, "restartService": true, "createdEpoch": now_unix() }),
+        ).map_err(RpcError::from)?;
+
+        let label = amp::cached_label_for_country(&self.settings, &code).unwrap_or_else(|| code.to_uppercase());
+        let mut message = if let Some(old) = &revoked_old {
+            format!("Страна {} выбрана: прежний слот ({}) освобождён, новый регион активируется{}", label, old.to_uppercase(), revoke_warning.unwrap_or_default())
+        } else {
+            format!("Регион {} добавлен и выбран{}", label, revoke_warning.map(|w| format!(" ({w})")).unwrap_or_default())
+        };
+        if message.is_empty() { message = "Регион подписки переключён".to_owned(); }
+        // Persist draft without relying on a second browser RPC to start apply:
+        // a browser 25s abort or BUSY race previously left switches half-applied.
+        let _ = self.save_draft_and_result(&next_config, message.clone())?;
+        let wd = PathBuf::from(&self.settings.working_dir);
+        spawn_background_apply(&wd).map_err(|e| RpcError::new(e.code, e.message))?;
+        let snap = self.snapshot_value().map_err(RpcError::from)?;
+        Ok(json!({
+            "message": format!("{message} — применение запущено"),
+            "snapshot": snap,
+            "premiumSwitched": true,
+            "profileName": final_name,
+        }))
     }
 
     fn delete_amneziawg(&mut self, params: &Value) -> std::result::Result<Value, RpcError> {
@@ -1225,6 +1911,11 @@ impl RpcServer {
         meta.apply_started = now_unix();
         self.save_meta(&meta).map_err(RpcError::from)?;
         let operation = (|| {
+            crate::adblock::ensure_files(&self.settings, &config.adblock, false).map_err(Error::Message)?;
+            // During store.apply's service restart `init.d` runs `adblock ensure` before
+            // the new config.json is committed; pin the target adblock config so it
+            // does not rebuild lists from the stale on-disk config.json.
+            let _pending_guard = crate::adblock::PendingEnsureGuard::install(&config.adblock);
             let mut runtime = ProcdMeowRuntime::new(&self.settings, &config)?;
             self.store.apply(&config, &mut runtime)
         })();
@@ -1238,6 +1929,9 @@ impl RpcServer {
                 finished.events.insert(0, json!({ "id": format!("apply-{}", now_unix()), "time": iso_now(), "severity": "success", "message": format!("Конфигурация применена, generation {}", report.generation) }));
                 finished.events.truncate(50);
                 self.save_meta(&finished).map_err(RpcError::from)?;
+                if let Err(e) = crate::doh::sync_doh_service(&self.settings, &config.doh) {
+                    self.event(&format!("DoH синхронизация: {e}"), "warning").ok();
+                }
                 self.sync_vpn_gate(&config);
                 let snapshot = self.snapshot_value().map_err(RpcError::from)?;
                 Ok(json!({ "message": "Изменения проверены и применены", "snapshot": snapshot }))
@@ -1253,6 +1947,7 @@ impl RpcServer {
 
     fn check_with_meow(&self, config: &AppConfig) -> Result<()> {
         validate(config)?;
+        crate::adblock::ensure_files(&self.settings, &config.adblock, true).map_err(Error::Message)?;
         let rendered = render(config)?;
         let directory = Path::new(&self.settings.working_dir).join("candidates");
         fs::create_dir_all(&directory)?;
@@ -1376,6 +2071,11 @@ impl RpcServer {
             "events": meta.events,
             "settings": settings,
             "dns": dns,
+            "adblock": crate::adblock::snapshot_view(&self.settings, &candidate.adblock),
+            "applyJob": read_apply_job(Path::new(&self.settings.working_dir)),
+            "doh": crate::doh::snapshot_doh(&self.settings, &candidate.doh),
+            "amneziaPremium": crate::amnezia_premium::snapshot_view(&self.settings),
+            "dnsPriority": crate::dns_priority::status_view(&self.settings),
             "updates": UpdateEngine::new(self.settings.clone(), UpdatePaths::from_service(&self.settings)).view_saved(),
             "updateJob": crate::updates::read_update_job(Path::new(&self.settings.working_dir)),
             "subscriptions": candidate.subscriptions.iter().map(|subscription| json!({
@@ -2310,6 +3010,59 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
 
+    #[test]
+    fn adblock_rpc_draft_snapshot_and_domain_check_work() {
+        let (_root, mut server) = test_server("adblock-rpc");
+        let initial = server.dispatch("snapshot", &json!({})).unwrap();
+        assert_eq!(initial["adblock"]["enabled"], false);
+        assert_eq!(initial["adblock"]["list"], "pro");
+        assert!(initial["adblock"]["presets"].as_array().unwrap().len() == 5);
+
+        let updated = server.dispatch("update_adblock", &json!({
+            "adblock": {
+                "enabled": true, "list": "multi", "extraLists": ["doh", "smarttv_ads", "doh"],
+                "autoUpdate": true, "allowDomains": "sub.example.org\n", "blockDomains": ["badads.test"]
+            }
+        })).unwrap();
+        assert_eq!(updated["snapshot"]["dirty"], true);
+        assert_eq!(updated["snapshot"]["adblock"]["list"], "multi");
+        assert_eq!(updated["snapshot"]["adblock"]["extraLists"], json!(["doh", "smarttv_ads"]));
+        assert_eq!(updated["snapshot"]["adblock"]["allowDomainsText"], "sub.example.org");
+
+        let bad = server.dispatch("update_adblock", &json!({ "adblock": { "enabled": true, "list": "bogus" } }));
+        assert!(bad.is_err(), "unknown preset must be rejected");
+        let bad_dom = server.dispatch("update_adblock", &json!({ "adblock": { "enabled": true, "allowDomains": ["not a domain"] } }));
+        assert!(bad_dom.is_err(), "invalid domain must be rejected");
+
+        // Seed compiled lists locally and verify domain checker through RPC dispatch.
+        let cfg = server.candidate_config(&server.meta().unwrap()).unwrap().adblock;
+        let big: String = (0..61_000).map(|i| format!("adhost{i}.net\n")).collect();
+        let src = PathBuf::from(&server.settings.working_dir).join("adblock/src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("multi.txt"), big).unwrap();
+        crate::adblock::build_lists_now(&server.settings, &cfg, false, false, None).unwrap();
+        let checked = server.dispatch("adblock_check", &json!({ "domain": "foo.adhost7.net" })).unwrap();
+        assert_eq!(checked["state"], "blocked");
+        let invalid = server.dispatch("adblock_check", &json!({ "domain": "??" })).unwrap();
+        assert_eq!(invalid["state"], "invalid");
+    }
+
+    #[test]
+    fn stale_applying_flag_self_heals_when_operation_lock_free() {
+        let (_root, mut server) = test_server("stale-applying");
+        let mut meta = server.meta().unwrap();
+        meta.applying = true;
+        meta.apply_started = now_unix().saturating_sub(60);
+        server.save_meta(&meta).unwrap();
+
+        // Any mutating RPC acquires non-blocking flock first and clears stale flag.
+        let res = server.dispatch("update_adblock", &json!({
+            "adblock": { "enabled": false, "list": "light" }
+        }));
+        assert!(res.is_ok(), "stale applying must not block RPC: {:?}", res.err().map(|e| e.message));
+        assert_eq!(res.unwrap()["snapshot"]["applying"], false);
+    }
+
     fn test_server(name: &str) -> (PathBuf, RpcServer) {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-data").join(format!("rpc-{name}-{}", id()));
         let _ = fs::remove_dir_all(&root);
@@ -2679,5 +3432,44 @@ Endpoint = awg-one.example:51820
     fn timestamps_are_rfc3339() {
         assert_eq!(iso_now().len(), 20);
         assert_eq!(civil_from_days(0), (1970, 1, 1));
+    }
+
+    #[test]
+    fn set_doh_persists_and_snapshots_default_off_then_on_off() {
+        let (_dir, mut server) = test_server("set-doh");
+        let s0 = server.dispatch("snapshot", &json!({})).unwrap();
+        assert_eq!(s0["doh"]["enabled"], false);
+        let s1 = server.dispatch("set_doh", &json!({ "enabled": true, "httpPort": 18053, "httpsPort": 18443, "clientIp": "203.0.113.7", "serverUrl": "https://203.0.113.7:9443/cgi-bin/dns-query" })).unwrap();
+        assert_eq!(s1["snapshot"]["doh"]["enabled"], true);
+        assert_eq!(s1["snapshot"]["doh"]["httpsPort"], 18443);
+        assert_eq!(s1["snapshot"]["dirty"], false);
+        // Toggling with only `enabled` must preserve clientIp, ports and serverUrl.
+        let s1b = server.dispatch("set_doh", &json!({ "enabled": false })).unwrap();
+        assert_eq!(s1b["snapshot"]["doh"]["clientIp"], "203.0.113.7");
+        assert_eq!(s1b["snapshot"]["doh"]["httpsPort"], 18443);
+        assert_eq!(s1b["snapshot"]["doh"]["serverUrl"], "https://203.0.113.7:9443/cgi-bin/dns-query");
+        let s1c = server.dispatch("set_doh", &json!({ "enabled": true })).unwrap();
+        assert_eq!(s1c["snapshot"]["doh"]["clientIp"], "203.0.113.7");
+        assert_eq!(s1c["snapshot"]["doh"]["enabled"], true);
+        let bad = server.dispatch("set_doh", &json!({ "enabled": true, "httpPort": 1053, "httpsPort": 18443 }));
+        assert!(bad.is_err(), "conflicting DoH port must be rejected");
+        let s2 = server.dispatch("set_doh", &json!({ "enabled": false })).unwrap();
+        assert_eq!(s2["snapshot"]["doh"]["enabled"], false);
+    }
+
+    #[test]
+    fn amnezia_premium_rpc_surface_and_validation() {
+        let (_dir, mut server) = test_server("amnezia-premium-rpc");
+        let s0 = server.dispatch("snapshot", &json!({})).unwrap();
+        assert_eq!(s0["amneziaPremium"]["storedKey"], false);
+        assert_eq!(s0["amneziaPremium"]["hasCatalog"], false);
+        assert!(server.dispatch("amnezia_premium_import", &json!({ "countryCode": "nl; bad" })).is_err());
+        assert!(server.dispatch("amnezia_premium_revoke", &json!({ "countryCode": "nl" })).is_err());
+        assert!(server.dispatch("amnezia_premium_login", &json!({})).is_err());
+        assert!(server.dispatch("amnezia_premium_switch", &json!({ "countryCode": "in" })).is_err(), "switch without stored key must fail");
+        assert!(server.dispatch("amnezia_premium_switch", &json!({ "countryCode": "in; rm" })).is_err());
+        let clear = server.dispatch("amnezia_premium_clear", &json!({})).unwrap();
+        assert_eq!(clear["snapshot"]["amneziaPremium"]["storedKey"], json!(false));
+        assert!(server.dispatch("dns_probe", &json!({ "servers": ["not-a-dns"] })).is_err());
     }
 }

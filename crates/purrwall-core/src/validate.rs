@@ -38,6 +38,32 @@ impl Validator {
         self.errors.push(ValidationError::new(path, message));
     }
 
+    fn validate_doh(&mut self, config: &AppConfig) {
+        let d = &config.doh;
+        if d.http_port == 0 || d.https_port == 0 || d.http_port == d.https_port {
+            self.error("doh.ports", "HTTP and HTTPS DoH ports must be non-zero and distinct");
+        }
+        let dns_port = config.dns.listen.rsplit(':').next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+        let api_port = config.general.external_controller.parse::<std::net::SocketAddr>().ok().map(|s| s.port()).unwrap_or(0);
+        let mixed_port = config.general.mixed_port.unwrap_or(0);
+        for p in [d.http_port, d.https_port] {
+            if p == 80 || p == 443 || p == dns_port || p == api_port || p == mixed_port || p == config.transparent_proxy.port {
+                self.error("doh.ports", format!("DoH port {p} conflicts with another service port"));
+            }
+        }
+        if d.enabled && !(config.dns.enabled || config.network_compat.dns_tunnel_isolation) {
+            self.error("doh.enabled", "DoH forwarding requires built-in DNS to be enabled");
+        }
+        let chost = d.client_ip.trim();
+        if !chost.is_empty() && (chost.len() > 253 || !chost.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))) {
+            self.error("doh.client_ip", "IP/hostname must contain only letters, digits, dot, hyphen or colon (no slashes or spaces)");
+        }
+        let url = d.server_url.trim();
+        if !url.is_empty() && (!url.starts_with("https://") || url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\'' || c == '"' || c == '<' || c == '>')) {
+            self.error("doh.server_url", "custom DoH URL must start with https:// and contain no whitespace or angle brackets");
+        }
+    }
+
     fn validate_general(&mut self, config: &AppConfig) {
         if config.schema_version != SCHEMA_VERSION {
             self.error(
@@ -75,6 +101,13 @@ impl Validator {
         if compat.dns_tunnel_isolation && !config.dns.enabled {
             self.error("network_compat.dns_tunnel_isolation", "requires dns.enabled=true");
         }
+        if config.adblock.enabled && !config.dns.enabled {
+            self.error("adblock.enabled", "requires dns.enabled=true (ad blocking runs inside Meow DNS)");
+        }
+        if let Err(message) = config.adblock.normalized() {
+            self.error("adblock", message);
+        }
+        self.validate_doh(config);
 
         for (field, repo) in [("updates.purrwall_repo", &config.updates.purrwall_repo), ("updates.meow_repo", &config.updates.meow_repo)] {
             if repo.is_empty() { continue; }
