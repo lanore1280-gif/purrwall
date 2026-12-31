@@ -26,9 +26,11 @@ fi
 if [ -x /etc/init.d/purrwall ]; then
     /etc/init.d/purrwall disable >/dev/null 2>&1 || true
 fi
-if [ -x /etc/init.d/purrwall-firewall ]; then
-    /etc/init.d/purrwall-firewall     /etc/init.d/purrwall-watchdog     /usr/libexec/purrwall-watchdog.sh disable >/dev/null 2>&1 || true
-fi
+for svc in /etc/init.d/purrwall-firewall /etc/init.d/purrwall-watchdog /etc/init.d/purrwall-doh; do
+    if [ -x "$svc" ]; then
+        "$svc" disable >/dev/null 2>&1 || true
+    fi
+done
 
 # Remove scheduled background update checks.
 if [ -f /etc/crontabs/root ] && grep -q "purrwall-update-check" /etc/crontabs/root 2>/dev/null; then

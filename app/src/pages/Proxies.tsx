@@ -72,10 +72,12 @@ export default function Proxies() {
           <div className="proxy-name"><strong>{item.name}</strong><span>{item.server}</span></div>
           <span className="protocol-chip">{item.protocol.toUpperCase()}</span>
           <span className="udp-chip">UDP {item.udp ? '✓' : '—'}</span>
-          <div className="proxy-latency"><strong className={item.latency !== null && item.latency < 80 ? 'latency-good' : ''}>{item.latency ?? '—'}</strong><span>мс</span></div>
+          <div className="proxy-latency" title={item.protocol === 'direct' ? 'Прямой маршрут без туннеля' : item.protocol === 'wireguard' ? 'ICMP-пинг через интерфейс туннеля до 1.1.1.1' : 'HTTP-задержка через узел Meow до generate_204'}>
+            {item.protocol === 'direct' ? <span className="latency-na">напрямую</span> : item.protocol === 'reject' ? <span className="latency-na">—</span> : <><strong className={item.latency !== null && item.latency !== undefined && item.latency < 80 ? 'latency-good' : ''}>{item.latency ?? '—'}</strong><span>мс</span></>}
+          </div>
           <StatusBadge state={item.healthy ? 'healthy' : 'unknown'} label={item.healthy === false ? 'Недоступен' : undefined} />
           <div className="row-actions">
-            <button className="icon-button" title="Проверить задержку" aria-label={`Проверить ${item.name}`} disabled={busy !== null} onClick={() => void call('test_proxy', { proxy: item.name })}><Gauge /></button>
+            {(item.protocol !== 'direct' && item.protocol !== 'reject') && <button className="icon-button" title={item.protocol === 'wireguard' ? 'Проверить ICMP-пинг через интерфейс туннеля' : 'Проверить HTTP-задержку через узел Meow'} aria-label={`Проверить ${item.name}`} disabled={busy !== null} onClick={() => void call('test_proxy', { proxy: item.name })}><Gauge /></button>}
             {group.kind === 'select' && item.name !== group.active && <button className="button button-secondary button-small" disabled={busy !== null} onClick={() => void call('select_proxy', { group: group.name, proxy: item.name })}>Выбрать</button>}
             {item.name === group.active && <span className="selected-chip">Выбран</span>}
             {canDelete && <button className="icon-button danger-text" title="Удалить этот VPN / узел" aria-label={`Удалить узел ${item.name}`} disabled={busy !== null} onClick={() => void removeProxy(item.name)}><Trash2 /></button>}
@@ -87,6 +89,6 @@ export default function Proxies() {
     {!groups.length && <Panel><EmptyState title="Группы не настроены" detail="Группы появятся после импорта подписки или добавления узлов в конфигурацию." /></Panel>}
     <AmneziaWgPanel />
     <SubscriptionsPanel />
-    <div className="info-banner"><Globe2 /><div><strong>Задержка измеряется через Meow</strong><p>Проверка проходит через выбранный узел и не раскрывает его параметры интерфейсу.</p></div></div>
+    <div className="info-banner"><Globe2 /><div><strong>Откуда берётся пинг — одно число в строке, карточках и уведомлении</strong><p>Для туннелей AmneziaWG/WireGuard из профилей — ICMP-пинг с роутера через сетевой интерфейс туннеля до 1.1.1.1 (одинаково при кнопке «Проверить все» и по значку на строке). Для прокси-узлов Meow — HTTP-задержка через сам узел до generate_204, и свежий замер сразу записывается в строку. «Пинг DNS» на главной — отдельный прямой ICMP до DNS-сервера роутера без VPN, поэтому его число отличается от пинга туннеля. DIRECT — локальный маршрут без туннеля, пинг не измеряется.</p></div></div>
   </div>
 }

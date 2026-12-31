@@ -78,6 +78,26 @@ impl Store {
         read_optional_json(&self.generation_dir(&generation).join("config.json"))
     }
 
+    /// Updates live config.json, current rendered Meow config and the active generation's
+    /// stored pair WITHOUT restarting procd itself, so a subsequent `recover` or service
+    /// start keeps the change instead of restoring the previous generation.
+    pub fn sync_active_config(&self, config: &AppConfig) -> Result<()> {
+        validate(config)?;
+        let rendered = render(config)?;
+        write_atomic(&self.live_config, serde_json::to_string_pretty(config)?.as_bytes())?;
+        write_atomic(&self.current_rendered_path(), rendered.as_bytes())?;
+        if let Some(generation) = self.state()?.active_generation {
+            let (cfg_path, meow_path) = self.generation_paths(&generation);
+            if cfg_path.exists() {
+                write_atomic(&cfg_path, serde_json::to_string_pretty(config)?.as_bytes())?;
+            }
+            if meow_path.exists() {
+                write_atomic(&meow_path, rendered.as_bytes())?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn revision(&self) -> Result<u64> {
         Ok(self.state()?.revision)
     }

@@ -7,6 +7,7 @@ pub mod amnezia_premium;
 pub mod amnezia_gateway;
 pub mod awg;
 pub mod doh;
+pub mod features;
 pub mod dns_priority;
 pub mod gateway;
 pub mod rpc;

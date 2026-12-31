@@ -20,7 +20,8 @@
 //!     client X25519 `public_key` and returns `config` with `$WIREGUARD_CLIENT_PRIVATE_KEY`.
 //!   - `v1/revoke_native_config` — releases a `country_config` slot (`server_country_code`).
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 
 use std::time::Duration;
@@ -255,8 +256,182 @@ fn run_curl_once(url: &str, body: &[u8], extra_headers: &[(String, String)], tim
 /// Sends HTTP POST via bundled curl. First tries the local Meow HTTP proxy so the
 /// request exits inside the VPN tunnel (direct WAN often blocks/resets gw.amnezia.org);
 /// if the local proxy itself is unreachable, retries direct once.
+fn bundled_curl_present() -> bool {
+    #[cfg(unix)]
+    { PathBuf::from("/usr/libexec/purrwall/curl").exists() }
+    #[cfg(not(unix))]
+    { true }
+}
+
+/// Parses host, port and path from an http:// or https:// URL without external crates.
+pub(crate) fn split_http_url(url: &str) -> Result<(bool, String, u16, String), String> {
+    let (is_https, rest, default_port) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r, 443u16)
+    } else if let Some(r) = url.strip_prefix("http://") {
+        (false, r, 80u16)
+    } else {
+        return Err("шлюз Amnezia: адрес должен начинаться с http:// или https://".to_owned());
+    };
+    let (authority, path_part) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() || authority.contains('@') || authority.contains(char::is_whitespace) {
+        return Err("шлюз Amnezia: некорректный хост в URL".to_owned());
+    }
+    if let Some(after_br) = authority.strip_prefix('[').and_then(|r| r.split_once(']')) {
+        let port = after_br.1.strip_prefix(':').and_then(|v| v.parse::<u16>().ok()).unwrap_or(default_port);
+        return Ok((is_https, after_br.0.to_owned(), port, path_part.to_owned()));
+    }
+    if authority.matches(':').count() == 1 {
+        let (h, p) = authority.split_once(':').unwrap_or((authority, "80"));
+        let port = p.parse::<u16>().map_err(|_| "шлюз Amnezia: некорректный порт".to_owned())?;
+        return Ok((is_https, h.to_owned(), port, path_part.to_owned()));
+    }
+    Ok((is_https, authority.to_owned(), default_port, path_part.to_owned()))
+}
+
+fn connect_tcp(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String> {
+    let addrs: Vec<_> = (host, port).to_socket_addrs().map_err(|e| format!("не удалось разрешить имя {host}: {e}"))?.collect();
+    if addrs.is_empty() { return Err(format!("имя {host} не дало IP-адресов")); }
+    let mut last_err = None;
+    for addr in addrs.into_iter().take(4) {
+        match TcpStream::connect_timeout(&addr, timeout.min(Duration::from_secs(8))) {
+            Ok(s) => return Ok(s),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(format!("TCP {host}:{port} недоступен: {}", last_err.map(|e| e.to_string()).unwrap_or_default()))
+}
+
+fn read_crlf_line<R: BufRead>(r: &mut R) -> Result<String, String> {
+    let mut buf = Vec::with_capacity(128);
+    let n = r.read_until(b'\n', &mut buf).map_err(|e| format!("чтение строки ответа HTTP: {e}"))?;
+    if n == 0 || !buf.ends_with(b"\n") { return Err("неожиданный конец HTTP-ответа".to_owned()); }
+    while buf.last() == Some(&b'\n') || buf.last() == Some(&b'\r') { buf.pop(); }
+    if buf.len() > 8192 { return Err("слишком длинная строка в заголовках ответа шлюза".to_owned()); }
+    String::from_utf8(buf).map_err(|_| "не-UTF8 строка в заголовках ответа шлюза".to_owned())
+}
+
+fn read_http_head<R: BufRead>(r: &mut R) -> Result<(u16, Vec<(String, String)>), String> {
+    for _ in 0..3u8 {
+        let status_line = read_crlf_line(r)?;
+        let status: u16 = status_line.split_whitespace().nth(1).and_then(|x| x.parse().ok()).unwrap_or(0);
+        if status == 0 { return Err(format!("некорректная строка статуса HTTP: {status_line}")); }
+        let mut headers = Vec::new();
+        for _ in 0..64u16 {
+            let line = read_crlf_line(r)?;
+            if line.is_empty() { break; }
+            if let Some((k, v)) = line.split_once(':') {
+                headers.push((k.trim().to_ascii_lowercase(), v.trim().to_owned()));
+            }
+        }
+        if status >= 100 && status < 200 { continue; }
+        return Ok((status, headers));
+    }
+    Err("шлюз вернул слишком много промежуточных HTTP 1xx ответов".to_owned())
+}
+
+fn read_chunked_body<R: BufRead>(r: &mut R) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    for _ in 0..65536u32 {
+        let line = read_crlf_line(r)?;
+        let size_hex = line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_hex, 16).map_err(|_| format!("некорректный размер chunk: {size_hex}"))?;
+        if size == 0 {
+            // Consume trailers until blank line.
+            for _ in 0..64u16 {
+                if read_crlf_line(r)?.is_empty() { break; }
+            }
+            return Ok(out);
+        }
+        if size > 32 * 1024 * 1024 || out.len().saturating_add(size) > 32 * 1024 * 1024 {
+            return Err("ответ шлюза слишком большой".to_owned());
+        }
+        let start = out.len();
+        out.resize(start + size, 0u8);
+        r.read_exact(&mut out[start..]).map_err(|e| format!("chunk тела ответа обрезан: {e}"))?;
+        let mut crlf = [0u8; 2];
+        r.read_exact(&mut crlf).map_err(|e| format!("не хватает CRLF после chunk: {e}"))?;
+    }
+    Err("слишком много chunk в ответе шлюза".to_owned())
+}
+
+/// Pure-Rust framed HTTP/1.1 POST. Reads exact Content-Length or chunked body and
+/// returns immediately without waiting for TCP EOF (keep-alive safe, no os error 11).
+/// Used on Lite builds where the 10 MB bundled curl is omitted.
+fn http_post_rust_plain(url: &str, body: &[u8], extra_headers: &[(String, String)], timeout: Duration, proxy_url: Option<&str>) -> Result<(u16, Vec<u8>), String> {
+    let (is_https, host, orig_port, path_part) = split_http_url(url)?;
+    // Plain HTTP on port 80 through Meow's proxy exits inside the VPN tunnel (encrypted envelope
+    // protects payload confidentiality anyway). Proxy expects absolute-form request-target.
+    let plain_port = if is_https { 80u16 } else { orig_port };
+    let host_header = if plain_port == 80 { host.clone() } else { format!("{host}:{plain_port}") };
+    let proxy_hp: Option<(String, u16)> = proxy_url.and_then(|px| {
+        let px = px.trim();
+        if px.is_empty() || px.contains('@') || px.contains('\r') || px.contains('\n') { return None; }
+        split_http_url(px).ok().map(|(_, h, p, _)| (h, p))
+    });
+
+    let mut candidates: Vec<((String, u16), bool)> = Vec::new();
+    if let Some((ph, pp)) = &proxy_hp { candidates.push(((ph.clone(), *pp), true)); }
+    candidates.push(((host.clone(), plain_port), false));
+
+    let mut last_err = String::new();
+    for ((ch, cp), via_proxy) in candidates {
+        let mut stream = match connect_tcp(&ch, cp, timeout) {
+            Ok(s) => s,
+            Err(e) => { last_err = e; continue; }
+        };
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
+        let target = if via_proxy { format!("http://{host_header}:{plain_port}{path_part}") } else { path_part.clone() };
+        let mut req = format!(
+            "POST {target} HTTP/1.1\r\nHost: {host_header}\r\nContent-Type: application/json\r\nAccept: application/json\r\nUser-Agent: AmneziaVPN/5.1.1.10\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
+        for (k, v) in extra_headers {
+            if k.contains(['\r', '\n']) || v.contains(['\r', '\n']) { continue; }
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        req.push_str("\r\n");
+        let io_res = stream.write_all(req.as_bytes())
+            .and_then(|_| stream.write_all(body))
+            .and_then(|_| stream.flush());
+        if let Err(e) = io_res { last_err = format!("отправка запроса шлюзу: {e}"); continue; }
+
+        let mut reader = BufReader::new(stream);
+        let (status, headers) = match read_http_head(&mut reader) {
+            Ok(h) => h,
+            Err(e) => { last_err = e; continue; }
+        };
+        if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
+            return Err(format!("шлюз вернул HTTP {status} перенаправление — вероятна подмена ответа провайдером (нужен VPN-туннель/прокси Meow)"));
+        }
+        let header_val = |name: &str| headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()).unwrap_or("");
+        let body_bytes = if header_val("transfer-encoding").to_ascii_lowercase().contains("chunked") {
+            match read_chunked_body(&mut reader) { Ok(b) => b, Err(e) => { last_err = e; continue; } }
+        } else if !header_val("content-length").is_empty() {
+            let cl: usize = match header_val("content-length").parse() {
+                Ok(v) if v <= 32 * 1024 * 1024 => v,
+                _ => { last_err = "некорректный Content-Length ответа шлюза".to_owned(); continue; }
+            };
+            let mut b = vec![0u8; cl];
+            if let Err(e) = reader.read_exact(&mut b) { last_err = format!("тело ответа шлюза обрезано: {e}"); continue; }
+            b
+        } else {
+            let mut b = Vec::new();
+            match reader.take(32 * 1024 * 1024).read_to_end(&mut b) { Ok(_) => b, Err(e) => { last_err = format!("чтение тела ответа шлюза: {e}"); continue; } }
+        };
+        return Ok((status, body_bytes));
+    }
+    Err(format!("шлюз Amnezia недоступен (чистый Rust HTTP-транспорт): {last_err}"))
+}
+
 fn http_post_raw(url: &str, body: &[u8], extra_headers: &[(String, String)], timeout: Duration, proxy_url: Option<&str>) -> Result<(u16, Vec<u8>), String> {
     let proxy_clean = proxy_url.map(str::trim).filter(|s| !s.is_empty() && !s.contains('\r') && !s.contains('\n') && !s.contains('@'));
+    if !bundled_curl_present() {
+        return http_post_rust_plain(url, body, extra_headers, timeout, proxy_clean);
+    }
     match run_curl_once(url, body, extra_headers, timeout, proxy_clean) {
         Ok(res) => Ok(res),
         Err(fe) if fe.retry_without_proxy => {
@@ -432,4 +607,95 @@ mod tests {
         let secret = StaticSecret::from(<[u8; 32]>::try_from(priv_bytes).unwrap());
         assert_eq!(XPublicKey::from(&secret).as_bytes().to_vec(), pub_bytes);
     }
+    #[test]
+    fn pure_rust_http_returns_before_keepalive_close_for_content_length_and_chunked() {
+        use std::net::TcpListener;
+        use std::thread;
+        use std::time::Instant;
+
+        // 1. Content-Length + keep-alive: server sleeps 3s before closing; client must finish < 2s.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let h1 = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            loop {
+                use std::io::Read as _;
+                let n = sock.read(&mut tmp).unwrap_or(0);
+                if n == 0 { break; }
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(he) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..he]).to_lowercase();
+                    let cl = head.lines().find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                    if buf.len() >= he + 4 + cl { break; }
+                }
+            }
+            assert!(String::from_utf8_lossy(&buf).starts_with("POST "));
+            use std::io::Write as _;
+            sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: keep-alive\r\n\r\nhello world").unwrap();
+            sock.flush().unwrap();
+            thread::sleep(Duration::from_secs(3));
+        });
+        let url = format!("http://127.0.0.1:{port}/v1/test");
+        let t0 = Instant::now();
+        let (st, body) = http_post_rust_plain(&url, b"{}", &[], Duration::from_secs(10), None).unwrap();
+        let dt = t0.elapsed();
+        assert_eq!(st, 200);
+        assert_eq!(body, b"hello world");
+        assert!(dt.as_secs_f32() < 2.0, "client waited for keep-alive close: {dt:?}");
+        h1.join().unwrap();
+
+        // Helper: read full request (headers + Content-Length body), write response,
+        // graceful half-close and drain EOF so Windows never emits TCP RST (10054).
+        fn serve_clean(listener: std::net::TcpListener, resp: &[u8]) -> String {
+            use std::io::{Read, Write};
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 2048];
+            loop {
+                let n = sock.read(&mut tmp).unwrap_or(0);
+                if n == 0 { break; }
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(he) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..he]).to_lowercase();
+                    let cl = head.lines().find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                    if buf.len() >= he + 4 + cl { break; }
+                }
+            }
+            sock.write_all(resp).unwrap();
+            sock.flush().unwrap();
+            let _ = sock.shutdown(std::net::Shutdown::Write);
+            let mut drain = [0u8; 256];
+            let _ = sock.read(&mut drain);
+            String::from_utf8_lossy(&buf).to_string()
+        }
+
+        // 2. Chunked body with chunk extension
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port2 = listener2.local_addr().unwrap().port();
+        let h2 = thread::spawn(move || {
+            serve_clean(listener2, b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\n\r\n");
+        });
+        let url2 = format!("http://127.0.0.1:{port2}/v1/chunk");
+        let (st2, body2) = http_post_rust_plain(&url2, b"{}", &[], Duration::from_secs(5), None).unwrap();
+        assert_eq!(st2, 200);
+        assert_eq!(body2, b"hello world");
+        h2.join().unwrap();
+
+        // 3. Via local HTTP proxy -> absolute-form request target and custom X-Client-Request-ID header
+        let listener3 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port3 = listener3.local_addr().unwrap().port();
+        let h3 = thread::spawn(move || {
+            let req = serve_clean(listener3, b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbody");
+            assert!(req.starts_with("POST http://gw.amnezia.org:80/v1/account_info HTTP/1.1\r\n"), "proxy request line: {}", req.lines().next().unwrap_or(""));
+            assert!(req.to_lowercase().contains("x-client-request-id: test-id"));
+        });
+        let proxy = format!("http://127.0.0.1:{port3}");
+        let (st3, body3) = http_post_rust_plain("https://gw.amnezia.org/v1/account_info", b"abc", &[("X-Client-Request-ID".to_owned(), "test-id".to_owned())], Duration::from_secs(5), Some(&proxy)).unwrap();
+        assert_eq!(st3, 200);
+        assert_eq!(body3, b"body");
+        h3.join().unwrap();
+    }
 }
+

@@ -444,8 +444,8 @@ select { min-height: 40px; padding: 0 10px; }
 .inline-secret-form .form-field { flex: 1; min-width: 0; }
 .subscription-list { display: grid; gap: 8px; margin-bottom: 18px; }
 .subscription-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 13px; border: 1px solid var(--ns-border); border-radius: 10px; background: var(--ns-surface-muted); }
-.subscription-row strong, .subscription-row span { display: block; }
-.subscription-row span { margin-top: 4px; color: var(--ns-text-muted); font-size: 12px; }
+.subscription-row > div:first-child > strong, .subscription-row > div:first-child > span { display: block; }
+.subscription-row > div:first-child > span { margin-top: 4px; color: var(--ns-text-muted); font-size: 12px; }
 .subscription-form .form-actions { display: flex; align-items: center; gap: 8px; }
 .field-help { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 @media (max-width: 720px) { .inline-secret-form { align-items: stretch; flex-direction: column; } }
@@ -1027,3 +1027,31 @@ select { min-height: 40px; padding: 0 10px; }
 #purrwall-luci-host .dns-add-row input:not([type="checkbox"]):not([type="radio"]) { flex: 1; min-width: 0; height: auto; min-height: 42px; padding: 10px 12px; font-size: 12px; background-color: var(--ns-surface); color: var(--ns-text); border: 1px solid var(--ns-border); border-radius: 8px; }
 .dns-save-row { margin-top: 10px; align-items: center; }
 @media (max-width: 760px) { #purrwall-luci-host .dns-priority-row { flex-wrap: wrap; } .dns-ping-pill { min-width: 0; margin-left: 40px; } .dns-add-row { flex-direction: column; } }
+
+.kernel-current-box { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--ns-border); border-radius: 10px; background: var(--ns-surface); display: grid; gap: 4px; }
+.kernel-current-title { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ns-text); flex-wrap: wrap; }
+.kernel-current-title svg { width: 16px; height: 16px; flex-shrink: 0; color: var(--ns-primary, #2563eb); }
+.kernel-current-title b { font-weight: 700; color: var(--ns-text); }
+.kernel-hint { margin: 0; }
+.kernel-switch-box { margin-top: 12px; display: grid; gap: 8px; }
+.kernel-switch-label { font-size: 12px; font-weight: 600; color: var(--ns-text); }
+.kernel-select { width: 100%; min-height: 40px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--ns-border); background: var(--ns-surface); color: var(--ns-text); font-size: 13px; font-weight: 500; }
+.kernel-switch-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.kernel-confirm-box { padding: 11px 12px; border: 1px solid var(--ns-warning, #d97706); border-radius: 10px; background: var(--ns-surface-muted); display: grid; gap: 6px; font-size: 12px; line-height: 1.45; color: var(--ns-text); }
+.kernel-confirm-box p { margin: 0; color: var(--ns-text); }
+.kernel-confirm-box strong { color: var(--ns-text); font-size: 13px; }
+
+/* Draft apply bar replaces the always-on header Save/Apply buttons (no duplicates). */
+.draft-apply-bar { align-items: center; padding: 6px 8px 6px 12px; border: 1px solid var(--ns-border); border-radius: 11px; background: var(--ns-surface-muted); }
+.draft-apply-note { color: var(--ns-text-muted); font-size: 11px; font-weight: 600; }
+.latency-na { color: var(--ns-text-muted); font-size: 11px; font-weight: 600; white-space: nowrap; }
+
+/* Primary button text must contrast in dark theme inside LuCI as well (ID rule used to force white on light orange). */
+:root[data-theme="dark"] #purrwall-luci-host .button-primary,
+:root[data-theme="dark"] #purrwall-luci-host .button-primary:hover:not(:disabled),
+:root[data-theme="dark"] #purrwall-luci-host .button-primary:focus-visible { color: oklch(20% .04 285); }
+:root[data-theme="dark"] .button-primary { color: oklch(20% .04 285); }
+.button-primary:disabled { opacity: .72; }
+#purrwall-luci-host .field-help { color: var(--ns-text-muted); }
+#purrwall-luci-host .subscription-row > div:first-child > strong { color: var(--ns-text); }
+#purrwall-luci-host .subscription-row > div:first-child > span { color: var(--ns-text-muted); }

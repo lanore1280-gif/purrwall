@@ -263,6 +263,8 @@ export interface AppSnapshot {
   amneziawg: AmneziaWgItem[]
   amneziaPremium?: AmneziaPremiumState
   applyJob?: AdblockJobState | null
+  features?: PurrwallFeatures
+  kernel?: KernelInfo
   dnsPriority?: {
     running?: boolean
     total?: number
@@ -319,6 +321,35 @@ export interface AmneziaWgItem {
   countryCode: string | null
   mtu: number
   hasObfuscation: boolean
+}
+
+export interface KernelProfileOption {
+  id: string
+  label: string
+  hint: string
+  available?: boolean
+  approxMb?: number
+  packageMb?: number
+}
+
+export interface KernelInfo {
+  profile: string
+  label: string
+  hint: string
+  source: string
+  version: string
+  binaryMb: number
+  rssMb?: number | null
+  profiles?: KernelProfileOption[]
+}
+
+export interface PurrwallFeatures {
+  lite: boolean
+  adblockStats: boolean
+  dohServer: boolean
+  dnsPriorityDaemon: boolean
+  watchdog: boolean
+  kernelProfile: string
 }
 
 export interface MutationResult {

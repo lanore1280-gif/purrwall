@@ -34,6 +34,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Meow OpenWrt profile fork (`mrFrok/meow-openwrt`)
+
+- Project: https://github.com/mrFrok/meow-openwrt
+- License: GPL-3.0
+- How it is used: `openwrt/build-variant.sh` and `openwrt/install.sh` offer optional kernel profiles (`tiny` → raw `meow-tiny-<arch>`, `meow` → raw `meow-lightweight-<arch>`, `full` → raw `meow-full-<arch>` and `tiny-upx` extracted from the `.ipk`/`.apk` package) downloaded from the project's GitHub releases after verifying the release `SHA256SUMS`. No fork code is vendored into this repository, and `install.sh` never runs `opkg install`/`apk add` for these profiles (it extracts or downloads the single `/usr/bin/meow` binary with the user's explicit choice). When selected, the binary remains under its original GPL-3.0 license and upstream project notices.
+
 ## AmneziaWG packages (OpenWrt `vendor/` directory)
 
 OpenWrt kernel module and tools packages for AmneziaWG (`kmod-amneziawg`, `amneziawg-tools`) in `openwrt/vendor/` originate from the AmneziaWG OpenWrt packaging project (`https://github.com/2Grey/awg-openwrt` and upstream AmneziaWG repositories). All applicable GPL and other license terms of those packages remain in effect.
@@ -45,7 +51,7 @@ The optional *Ad blocking* section downloads public domain lists on the router i
 - **HaGeZi DNS Blocklists** — https://github.com/hagezi/dns-blocklists (upstream license: GPL-3.0). Preset lists `light.txt`, `multi.txt`, `pro.txt`, `pro.plus.txt`, `ultimate.txt`, plus `tif.mini.txt` and `doh.txt`.
 - **Tachyon Lists** — https://github.com/Dushnilin/tachyon-lists (domain lists `android_ads_block.lst`, `telemetry_mobile_block.lst`, `win_spy.lst`, `xiaomi_smarttv_ads.lst`, `gambling_block.lst`).
 
-Preset structure and feature ideas were inspired by the `adblock` module of the user's zapret-manager installation; PurrWall's Rust/Meow implementation is original code and uses Meow `dns.response-rules` rather than dnsmasq configuration files.
+Preset structure and feature ideas were inspired by the `adblock` module of a general-purpose OpenWrt service manager; PurrWall's Rust/Meow implementation is original code and uses Meow `dns.response-rules` rather than dnsmasq configuration files.
 
 
 

@@ -15,11 +15,11 @@
 
 | Метод | Параметры | Назначение и возврат |
 |---|---|---|
-| `snapshot` | `{}` | Полный снапшот (`AppSnapshot`): `revision`, `dirty`, `applying`, `applyJob`, `service`, `traffic`, `router`, `updates`, `updateJob`, `proxies`, `groups`, `rules`, `userLists`, `clients`, `diagnostics`, `events`, `settings`, `dns`, `dnsPriority`, `adblock`, `doh`, `subscriptions`, `amneziawg`, `amneziaPremium` |
+| `snapshot` | `{}` | Полный снапшот (`AppSnapshot`): `revision`, `dirty`, `applying`, `applyJob`, `service`, `traffic`, `router`, `updates`, `updateJob`, `proxies`, `groups`, `rules`, `userLists`, `clients`, `diagnostics`, `events`, `settings`, `dns`, `dnsPriority`, `adblock`, `doh`, `subscriptions`, `amneziawg`, `amneziaPremium`, `features` (редакция и допы из `/etc/purrwall/features.json`), `kernel` (какая сборка ядра сейчас установлена и каталог доступных сборок для смены) |
 | `service` | `{ action: "start"\|"stop"\|"restart" }` | Управление службой через procd (`/etc/init.d/purrwall`) |
 | `select_proxy` | `{ group, proxy }` | Мгновенное переключение `select`-группы через Meow API `PUT /proxies/{group}` — **без перезапуска службы**. Ответ содержит свежий `snapshot` |
-| `test_proxy` | `{ proxy }` | Проверка задержки одного узла через Meow API |
-| `test_group` | `{ group }` | Параллельный опрос узлов группы с **жёстким общим бюджетом < 12 с** (ранний возврат уже проверенных при зависании). Возвращает `message` со счётчиком отвечающих и `snapshot` |
+| `test_proxy` | `{ proxy }` | Проверка задержки одного узла. Если `proxy` — имя профиля из `amneziawg`, выполняется ICMP-пинг через сетевой интерфейс туннеля до `1.1.1.1` (тот же источник, что и `proxies[].latency`), возвращает `{message: "<name>: <ms> мс (ICMP через туннель)", snapshot}` и сразу обновляет строку. Для узлов Meow — HTTP-задержка через узел до `generate_204` (или URL группы); результат записывается в `working_dir/proxy-delay.json` и попадает в возвращаемый `snapshot`, поэтому число в `message` равно `snapshot.proxies[].latency`. Для `DIRECT`/`REJECT` возвращает информационное сообщение без замера |
+| `test_group` | `{ group }` | Параллельный опрос узлов группы с **жёстким общим бюджетом < 12 с** (ранний возврат уже проверенных при зависании). Задержки узлов Meow (`> 0`) сохраняются в `proxy-delay.json`, AWG-туннели обновляют `awg-ping.json`, поэтому в возвращаемом `snapshot` строки сразу показывают свежие замеры. `DIRECT`/`REJECT` из HTTP-опроса пропускаются |
 | `traffic` | `{}` | Лёгкий снимок скорости WAN и отклика DNS (`traffic` и `router.dnsPingMs`) для обновления каждые 2 с без блокировки UI |
 | `set_service_flags` | `{ enabled?, vpnEnabled?, autoReconnect? }` | Быстрое включение/выключение службы, тумблера VPN и автопереподключения интернета |
 | `delete_proxy` | `{ name }` | Удаляет узел прокси из черновика (для AmneziaWG-интерфейса перенаправляет в `delete_amneziawg`) |
@@ -47,7 +47,7 @@
 | `adblock_check` | `{ domain }` | Проверяет, попадает ли домен под правила блокировки/белого списка |
 | `delete_amneziawg` | `{ name }` | Удаление профиля AmneziaWG из черновика |
 | `check_updates` | `{}` | Раздельная проверка релизов PurrWall и Meow через GitHub Releases API (независимые друг от друга статусы). Возвращает `{ message, updates, snapshot }`; ничего не устанавливает |
-| `update_meow` | `{}` | Ручное обновление ядра Meow: скачивание в `/tmp`, проверка SHA-256 из `.sha256` релиза, распаковка `.tar.gz`/`.ipk`, `meow -t` до замены, бэкап `/usr/bin/meow.bak`, замена и проверка перезапуска. При ошибке — откат из `meow.bak` и RPC-ошибка `UPDATE_MEOW_FAILED` |
+| `update_meow` | `{}` или `{ profile: "tiny"|"meow"|"full"|"tiny-upx"|"upstream", tag?: string }` | Запускает фоновый `update-worker meow` и сразу возвращает `{ message, snapshot }` с `updateJob` (`kind: "meow"`). Без `profile` обновляет **текущую сборку** ядра на свежую версию того же профиля (установленная `meow-tiny` не подменяется тяжёлым upstream). С явным `profile` **меняет сборку ядра** на выбранную: скачивание идёт во flash через официальный GitHub API asset endpoint (`Accept: application/octet-stream`, работает там, где прямой `github.com/.../releases/download` недоступен), SHA-256 проверяется по `SHA256SUMS` релиза форка или `.sha256` upstream, для `tiny-upx` из `.ipk`/`.apk` извлекается `usr/bin/meow` (без `opkg`/`apk`), затем `meow -t` на текущем конфиге **до замены**, бэкап `/usr/bin/meow.bak`, атомарный `mv`, перезапуск службы и проверка готовности API. При любой ошибке прежний бинарник остаётся или возвращается из `meow.bak` с повторным перезапуском, а текст ошибки пишется в `updateJob.error`. Тег `tag` опционален (например `owrt-v0.33.3-3` для форка или `v0.34.1` для upstream). Число методов RPC не меняется — **40**. |
 | `update_purrwall` | `{}` | Ручное обновление PurrWall: скачивание архива, проверка SHA-256, запуск bundled `install.sh` (сохраняет UCI и `config.json`), откат при ошибке. Ошибка RPC — `UPDATE_PURRWALL_FAILED` |
 
 ## Структуры в `snapshot` и `settings`
@@ -85,6 +85,32 @@
 ### `snapshot.router` (живые метрики OpenWrt)
 
 `model` (из `/tmp/sysinfo/model` или `/proc/device-tree/model`), `cpuModel` и `cpuCores` (из `/proc/cpuinfo`), `cpuUsagePercent` (по дельте `/proc/stat` между вызовами, хранится в `cpu-sample.json`; `null` при первом снимке), `loadAverage` (3 числа), `temperatureC` (°C, `null` если термодатчиков нет), `ramTotalMb`, `ramUsedMb`, `ramPercent`, `flashTotalMb`, `flashUsedMb`, `flashPercent` (через `statvfs` `/overlay` или `/`).
+
+### `snapshot.features` (редакция Lite/Full и выбранные допы)
+
+Объект `features` читается из `/etc/purrwall/features.json` (при отсутствии файла — если есть маркер `/etc/purrwall/lite`, возвращаются дефолты Lite, иначе дефолты Full). Поля camelCase:
+- `lite` (bool, default `false`) — выбрана редакция Lite;
+- `adblockStats` (bool, default `true` в Full / `false` в Lite) — запускать ли фоновый `adblock-stats-daemon` в `/etc/init.d/purrwall`;
+- `dohServer` (bool, default `true` в Full / `false` в Lite) — флаг доступности допа DoH-сервера; при `false` `features` CLI также ставит `doh.enabled=false` (но последующее ручное включение в UI через `set_doh` не блокируется);
+- `dnsPriorityDaemon` (bool, default `true` в Full / `false` в Lite) — запускать ли фоновый `dns-priority-daemon`;
+- `watchdog` (bool, default `true` в Full / `false` в Lite) — запускается ли `purrwall-watchdog` и добавляется ли cron-строка проверки обновлений;
+- `kernelProfile` (string) — последний выбранный профиль ядра (`tiny`, `meow`, `full`, `tiny-upx`, `upstream` или пустая строка).
+
+Управление этим файлом и переключением `adblock.enabled` / `doh.enabled` вне web-черновика выполняется командой контроллера `purrwall features` (`install.sh` вызывает её сам): команда атомарно синхронизирует `config.json`, активное поколение `Store` и `current.meow.json`, очищает черновик `Store` и `draft`/`staged` в `rpc-meta.json`, чтобы старый черновик UI не вернул отключённые допы. **Число методов RPC не меняется — остаётся ровно 40.**
+
+### `snapshot.proxies[].latency` и `snapshot.router.dnsPingMs` (источники пинга)
+
+- Для профилей AmneziaWG (`protocol: "wireguard"`, имя из `amneziawg`) — ICMP `ping -I <iface> -c 1 -W 2` с роутера через интерфейс туннеля до `1.1.1.1` (резерв `9.9.9.9`), кэш `working_dir/awg-ping.json` с TTL 2,5 с.
+- Для прокси-узлов Meow — сначала свежий записанный нами замер из `working_dir/proxy-delay.json` (возраст < 30 минут, пишется `test_proxy` и `test_group`, значения `0` игнорируются), иначе `history.last().delay` из `/proxies` Meow (только если `delay > 0`).
+- Для `DIRECT` и `REJECT` `latency` всегда `null` (в UI `DIRECT` отображается как «напрямую», а не `0 мс`).
+- `router.dnsPingMs` (`traffic.router.dnsPingMs`) — отдельная величина: прямой ICMP `ping` с роутера до IP первого DNS-резолвера (`dns_ping_server_ip`, по умолчанию `8.8.8.8`), идёт мимо туннеля по системному маршруту роутера и **не сравнивается** с пингом VPN-туннеля.
+
+### `snapshot.kernel` (текущая сборка ядра и меню её смены)
+
+Объект формируется `updates::kernel_info_view`:
+- `profile`: `tiny` | `meow` | `full` | `tiny-upx` | `upstream` — текущий профиль ядра. Определяется по записи `/etc/purrwall/state/meow-kernel.json`, чей `sha256` сверяется с фактическим файлом `/usr/bin/meow` (если бинарник меняли вручную и хеш не совпал — честно возвращается `upstream` как базовый профиль). `install.sh` и воркер `update_meow` записывают `meow-kernel.json` сами при установке ядра.
+- `label` (строка для UI, например «meow-tiny (лёгкое)» или «meow-rs (официальное полное)»), `hint` (описание протоколов и кому подходит), `source` (`fork` или `upstream`), `version` (вывод `meow -v`), `binaryMb` (размер файла `/usr/bin/meow` в МБ), `rssMb` (текущий `VmRSS` процесса `meow` из `/proc/<pid>/status` или `null`).
+- `profiles`: массив 5 объектов `{ id, label, hint, available, approxMb, packageMb }` — готовый список для выпадающего меню смены ядра в карточке «Ядро Meow» (`UpdatesPanel`). `approxMb` — ожидаемый размер бинарника на flash в МиБ под архитектуру текущего CPU; `packageMb` — размер скачиваемого пакета (для `tiny-upx` отличается от `approxMb`); `available: false` ставится профилям форка, для которых у форка нет raw-сборки под этот CPU (`riscv64`, `x86_64`).
 
 ### `snapshot.doh` и `snapshot.amneziaPremium`
 

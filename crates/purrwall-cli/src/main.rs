@@ -19,6 +19,7 @@ USAGE:\n\
     purrwall service <start|stop|restart>\n\
     purrwall gateway <apply|stop|disable|boot-guard|hotplug> [config.json]
     purrwall update auto-check
+    purrwall features [--lite|--full] [--adblock on|off] [--adblock-stats on|off] [--doh on|off] [--dns-priority on|off] [--watchdog on|off] [--kernel <id>] [--print]
     purrwall adblock ensure
     purrwall awg <sync|down> [config.json]
     purrwall migrate-netshift <uci> <netshift-state-dir> [--output config.json]\n\
@@ -223,6 +224,74 @@ fn run() -> Result<()> {
                 Ok(true) => println!("OK: adblock lists refreshed"),
                 Ok(false) => {}
                 Err(error) => eprintln!("WARNING: adblock auto-tick failed: {error}"),
+            }
+        }
+        "features" => {
+            let settings = read_settings()?;
+            let mut preset_lite: Option<bool> = None;
+            let mut adblock: Option<bool> = None;
+            let mut adblock_stats: Option<bool> = None;
+            let mut doh: Option<bool> = None;
+            let mut dns_priority: Option<bool> = None;
+            let mut watchdog: Option<bool> = None;
+            let mut kernel: Option<String> = None;
+            let mut print_only = false;
+
+            fn parse_bool_token(raw: &str) -> Option<bool> {
+                match raw.trim().to_ascii_lowercase().as_str() {
+                    "on" | "true" | "yes" | "y" | "1" => Some(true),
+                    "off" | "false" | "no" | "n" | "0" => Some(false),
+                    _ => None,
+                }
+            }
+            fn take_bool_flag<T: Iterator<Item = std::ffi::OsString>>(flag: &str, inline_val: Option<&str>, arguments: &mut T) -> std::result::Result<bool, Error> {
+                if let Some(v) = inline_val {
+                    return parse_bool_token(v).ok_or_else(|| Error::Message(format!("некорректное значение для {flag}: {v} (ожидалось on/off)")));
+                }
+                if let Some(next) = arguments.next() {
+                    let s = next.to_string_lossy().to_string();
+                    if let Some(b) = parse_bool_token(&s) { return Ok(b); }
+                    return Err(Error::Message(format!("некорректное значение для {flag}: {s}")));
+                }
+                Err(Error::Message(format!("{flag} ожидает значение on/off")))
+            }
+
+            while let Some(arg) = arguments.next() {
+                let s = arg.to_string_lossy().to_string();
+                let (name, inline_val) = match s.split_once('=') {
+                    Some((n, v)) => (n.to_owned(), Some(v)),
+                    None => (s.clone(), None),
+                };
+                match name.as_str() {
+                    "--lite" => preset_lite = Some(true),
+                    "--full" => preset_lite = Some(false),
+                    "--print" => print_only = true,
+                    "--adblock" => adblock = Some(take_bool_flag("--adblock", inline_val, &mut arguments)?),
+                    "--no-adblock" => adblock = Some(false),
+                    "--adblock-stats" => adblock_stats = Some(take_bool_flag("--adblock-stats", inline_val, &mut arguments)?),
+                    "--no-adblock-stats" => adblock_stats = Some(false),
+                    "--doh" => doh = Some(take_bool_flag("--doh", inline_val, &mut arguments)?),
+                    "--no-doh" => doh = Some(false),
+                    "--dns-priority" => dns_priority = Some(take_bool_flag("--dns-priority", inline_val, &mut arguments)?),
+                    "--no-dns-priority" => dns_priority = Some(false),
+                    "--watchdog" => watchdog = Some(take_bool_flag("--watchdog", inline_val, &mut arguments)?),
+                    "--no-watchdog" => watchdog = Some(false),
+                    "--kernel" => {
+                        let v = inline_val.map(str::to_owned).or_else(|| arguments.next().map(|x| x.to_string_lossy().to_string()))
+                            .ok_or_else(|| Error::Message("--kernel ожидает идентификатор профиля".to_owned()))?;
+                        kernel = Some(v);
+                    }
+                    other => return Err(Error::Message(format!("неизвестный параметр команды features: {other}"))),
+                }
+            }
+            if print_only {
+                let f = purrwall_controller::features::read_features(&settings);
+                println!("{}", serde_json::to_string_pretty(&f)?);
+            } else {
+                let f = purrwall_controller::features::update_features(
+                    &settings, preset_lite, adblock, adblock_stats, doh, dns_priority, watchdog, kernel,
+                ).map_err(Error::Message)?;
+                println!("{}", serde_json::to_string(&f)?);
             }
         }
         "apply-worker" => {

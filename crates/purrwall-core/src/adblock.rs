@@ -13,7 +13,7 @@ pub const BLOCK_PROVIDER: &str = "pw-adblock";
 pub const ALLOW_PROVIDER: &str = "pw-adblock-allow";
 pub const BLOCK_REL_PATH: &str = "adblock/block.mrs";
 pub const ALLOW_REL_PATH: &str = "adblock/allow.mrs";
-/// Cache reuse window for ordinary config apply (12h, like zapret-manager).
+/// Cache reuse window for ordinary config apply (12h, like external blocklist managers).
 pub const CACHE_TTL_SECS: u64 = 43_200;
 /// Daily auto-refresh interval.
 pub const AUTO_UPDATE_INTERVAL_SECS: u64 = 86_400;

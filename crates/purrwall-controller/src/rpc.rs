@@ -678,7 +678,7 @@ impl RpcServer {
             "save_subscription" => self.save_subscription(params),
             "delete_subscription" => self.delete_subscription(params),
             "check_updates" => self.check_updates(params),
-            "update_meow" => self.update_meow_rpc(),
+            "update_meow" => self.update_meow_rpc(params),
             "update_purrwall" => self.update_purrwall_rpc(),
             "update_adblock" => self.update_adblock(params),
             "set_doh" => self.set_doh(params),
@@ -718,7 +718,7 @@ impl RpcServer {
         Ok(json!({ "message": "Проверка обновлений завершена (установка выполняется только вручную)", "updates": view, "snapshot": self.snapshot_value().map_err(RpcError::from)? }))
     }
 
-    fn spawn_update_worker(&mut self, kind: &str) -> std::result::Result<Value, RpcError> {
+    fn spawn_update_worker(&mut self, kind: &str, profile: Option<String>, tag: Option<String>) -> std::result::Result<Value, RpcError> {
         let working_dir = PathBuf::from(&self.settings.working_dir);
         if let Some(existing) = crate::updates::read_update_job(&working_dir) {
             if existing.running {
@@ -734,21 +734,43 @@ impl RpcServer {
         }).map_err(RpcError::from)?;
 
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/purrwall"));
-        Command::new(exe)
-            .arg("update-worker").arg(kind)
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-            .spawn()
+        let mut cmd = Command::new(exe);
+        cmd.arg("update-worker").arg(kind);
+        if let Some(p) = profile.as_deref().filter(|s| !s.trim().is_empty()) {
+            cmd.env("PURRWALL_KERNEL_PROFILE", p.trim());
+        }
+        if let Some(t) = tag.as_deref().filter(|s| !s.trim().is_empty()) {
+            cmd.env("PURRWALL_KERNEL_TAG", t.trim());
+        }
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.spawn()
             .map_err(|e| RpcError::new("UPDATE_SPAWN_FAILED", format!("не удалось запустить фоновый процесс обновления: {e}")))?;
 
-        self.result(format!("Обновление {} запущено — ход установки отображается на шкале прогресса", if kind == "meow" { "Meow" } else { "PurrWall" }), "info")
+        let msg = match (kind, profile.as_deref()) {
+            ("meow", Some(p)) => format!("Смена сборки ядра Meow ({p}) запущена — следите за шкалой прогресса"),
+            _ => format!("Обновление {} запущено — ход установки отображается на шкале прогресса", if kind == "meow" { "Meow" } else { "PurrWall" }),
+        };
+        self.result(msg, "info")
     }
 
-    fn update_meow_rpc(&mut self) -> std::result::Result<Value, RpcError> {
-        self.spawn_update_worker("meow")
+    fn update_meow_rpc(&mut self, params: &Value) -> std::result::Result<Value, RpcError> {
+        let profile = params.get("profile").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        if let Some(p) = profile.as_deref() {
+            if !crate::updates::is_valid_kernel_profile(p) {
+                return Err(RpcError::new("INVALID_PARAMS", format!("неизвестный профиль ядра: {p}")));
+            }
+        }
+        let tag = params.get("tag").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        if let Some(t) = tag.as_deref() {
+            if t.len() > 64 || !t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) {
+                return Err(RpcError::new("INVALID_PARAMS", "некорректный тег версии ядра"));
+            }
+        }
+        self.spawn_update_worker("meow", profile, tag)
     }
 
     fn update_purrwall_rpc(&mut self) -> std::result::Result<Value, RpcError> {
-        self.spawn_update_worker("purrwall")
+        self.spawn_update_worker("purrwall", None, None)
     }
 
     fn base_config(&self) -> Result<AppConfig> {
@@ -941,11 +963,32 @@ impl RpcServer {
     fn test_proxy(&mut self, params: &Value) -> std::result::Result<Value, RpcError> {
         let proxy = string_param(params, "proxy")?;
         let config = self.base_config()?;
+        // AmneziaWG tunnels live in system interfaces outside Meow's core. Measure
+        // them with the same ICMP ping through the interface that the row uses,
+        // so the toast and the row latency always show one and the same number.
+        if let Some(profile) = config.amneziawg.iter().find(|p| p.name == proxy) {
+            let samples = vec![(profile.name.clone(), profile.interface_name())];
+            let measured = refresh_awg_ping_cache(&self.settings.working_dir, samples, "1.1.1.1");
+            return match measured.get(proxy).and_then(|s| s.0) {
+                Some(ms) => self.result(format!("{proxy}: {ms} мс (ICMP через туннель)"), "success"),
+                None => {
+                    let message = format!("{proxy}: нет ответа на ping через интерфейс туннеля");
+                    self.event(&message, "warning")?;
+                    self.touch_sequence()?;
+                    let snapshot = self.snapshot_value()?;
+                    Ok(json!({ "message": message, "snapshot": snapshot }))
+                }
+            };
+        }
+        if proxy == "DIRECT" || proxy == "REJECT" {
+            return self.result(format!("{proxy}: служебный маршрут, туннель не используется"), "info");
+        }
         let client = MeowClient::new(&config).map_err(RpcError::from)?;
         let test_url = config.proxy_groups.iter().find(|group| group.proxies.iter().any(|name| name == proxy))
             .and_then(|group| group.url.as_deref()).unwrap_or("http://www.gstatic.com/generate_204");
         let delay = client.delay(false, proxy, test_url)
             .map_err(|error| self.safe_error(&config, &error))?;
+        record_meow_delays(&self.settings.working_dir, &BTreeMap::from([(proxy.to_owned(), delay)]));
         self.result(format!("{proxy}: {delay} мс"), "success")
     }
 
@@ -971,7 +1014,6 @@ impl RpcServer {
                 if !members.contains(&profile.name) { members.push(profile.name.clone()); }
             }
         }
-        let total = members.len();
         let start = Instant::now();
         let worker_budget = budget.mul_f32(0.62).min(Duration::from_secs(7));
         let worker_deadline = start + worker_budget;
@@ -985,7 +1027,11 @@ impl RpcServer {
             .filter(|p| members.iter().any(|m| m == &p.name))
             .map(|p| (p.name.clone(), p.interface_name()))
             .collect();
-        let meow_members: Vec<String> = members.iter().filter(|m| !awg_ifaces.contains_key(*m)).cloned().collect();
+        let meow_members: Vec<String> = members.iter()
+            .filter(|m| !awg_ifaces.contains_key(*m) && m.as_str() != "DIRECT" && m.as_str() != "REJECT")
+            .cloned().collect();
+        let total = meow_members.len() + awg_ifaces.len();
+        let measured_meow: Arc<std::sync::Mutex<BTreeMap<String, u64>>> = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
 
         if !meow_members.is_empty() {
             let queue = Arc::new(std::sync::Mutex::new(VecDeque::from(meow_members.clone())));
@@ -998,6 +1044,7 @@ impl RpcServer {
                 let workers_done = Arc::clone(&workers_done);
                 let base_client = worker_client.clone();
                 let test_url = test_url.clone();
+                let measured_meow = Arc::clone(&measured_meow);
                 // Detached threads own their socket timeouts; main thread never
                 // blocks past worker_deadline waiting to join them.
                 std::thread::spawn(move || {
@@ -1012,8 +1059,11 @@ impl RpcServer {
                         if remaining.is_zero() { break; }
                         let client = base_client.clone().with_timeout(remaining.min(Duration::from_secs(3)));
                         let path = format!("/proxies/{}/delay?url={}&timeout=3000", encode_segment(&name), encode_segment(&test_url));
-                        if client.get_success(&path).ok().and_then(|v| v.get("delay").and_then(Value::as_u64)).is_some() {
+                        let delay = client.get_success(&path).ok()
+                            .and_then(|v| v.get("delay").and_then(Value::as_u64)).filter(|d| *d > 0);
+                        if let Some(ms) = delay {
                             alive.fetch_add(1, Ordering::Relaxed);
+                            if let Ok(mut map) = measured_meow.lock() { map.insert(name.clone(), ms); }
                         }
                         checked.fetch_add(1, Ordering::Relaxed);
                     }
@@ -1023,7 +1073,7 @@ impl RpcServer {
             while workers_done.load(Ordering::Relaxed) < thread_count && Instant::now() < worker_deadline {
                 std::thread::sleep(Duration::from_millis(40));
             }
-        } else if total == 0 {
+        } else if total == 0 && members.is_empty() {
             // Fallback when membership comes from remote providers unknown locally.
             let (tx, rx) = std::sync::mpsc::channel();
             let path = format!("/group/{}/delay?url={}&timeout=3000", encode_segment(group), encode_segment(&test_url));
@@ -1033,10 +1083,22 @@ impl RpcServer {
             });
             let remaining = worker_deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(200));
             if let Ok(Ok(values)) = rx.recv_timeout(remaining) {
+                let mut collected = BTreeMap::new();
+                if let Some(obj) = values.as_object() {
+                    for (k, v) in obj {
+                        if let Some(ms) = v.as_u64().or_else(|| v.get("delay").and_then(Value::as_u64)).filter(|d| *d > 0) {
+                            collected.insert(k.clone(), ms);
+                        }
+                    }
+                }
                 let count = values.as_object().map(|map| map.len()).unwrap_or(0);
+                record_meow_delays(&self.settings.working_dir, &collected);
                 checked.store(count, Ordering::Relaxed);
-                alive.store(count, Ordering::Relaxed);
+                alive.store(collected.len(), Ordering::Relaxed);
             }
+        }
+        if let Ok(map) = measured_meow.lock() {
+            record_meow_delays(&self.settings.working_dir, &map);
         }
 
         if !awg_ifaces.is_empty() {
@@ -2039,7 +2101,8 @@ impl RpcServer {
         let dns = dns_view(&candidate.dns);
         let rules = candidate.rules.iter().enumerate().map(|(index, rule)| rule_view(index, rule)).collect::<Vec<_>>();
         let awg_stats = cached_awg_tunnel_stats(&self.settings.working_dir, &candidate, "1.1.1.1");
-        let proxies = proxies_view(&candidate, proxies_api.as_ref(), &awg_stats);
+        let fresh_delays = fresh_meow_delays(&self.settings.working_dir);
+        let proxies = proxies_view(&candidate, proxies_api.as_ref(), &awg_stats, &fresh_delays);
         let groups = groups_view(&candidate, proxies_api.as_ref());
         let clients = clients_view(connections_api.as_ref());
         Ok(json!({
@@ -2073,6 +2136,8 @@ impl RpcServer {
             "dns": dns,
             "adblock": crate::adblock::snapshot_view(&self.settings, &candidate.adblock),
             "applyJob": read_apply_job(Path::new(&self.settings.working_dir)),
+            "features": crate::features::read_features(&self.settings),
+            "kernel": crate::updates::kernel_info_view(&self.settings),
             "doh": crate::doh::snapshot_doh(&self.settings, &candidate.doh),
             "amneziaPremium": crate::amnezia_premium::snapshot_view(&self.settings),
             "dnsPriority": crate::dns_priority::status_view(&self.settings),
@@ -2565,20 +2630,21 @@ fn cached_awg_tunnel_stats(working_dir: &str, config: &AppConfig, target_ip: &st
     result
 }
 
-fn proxies_view(config: &AppConfig, api: Option<&Value>, awg_stats: &BTreeMap<String, (Option<u64>, bool)>) -> Vec<Value> {
+fn proxies_view(config: &AppConfig, api: Option<&Value>, awg_stats: &BTreeMap<String, (Option<u64>, bool)>, fresh_delays: &BTreeMap<String, u64>) -> Vec<Value> {
     let api_map = api.and_then(|value| value.get("proxies")).and_then(Value::as_object);
     let mut output = Vec::new();
     let mut seen = BTreeSet::new();
     for proxy in &config.proxies {
         let name = proxy.name();
+        let protocol = config_proxy_protocol(proxy);
         seen.insert(name.to_owned());
         let live = api_map.and_then(|map| map.get(name));
         output.push(json!({
             "id": name,
             "name": name,
-            "protocol": config_proxy_protocol(proxy),
+            "protocol": protocol,
             "server": proxy_server(proxy),
-            "latency": live.and_then(proxy_delay),
+            "latency": if protocol == "direct" { None } else { fresh_delays.get(name).copied().or_else(|| live.and_then(proxy_delay)) },
             "healthy": live.and_then(|value| value.get("alive")).and_then(Value::as_bool),
             "udp": config_proxy_udp(proxy),
         }));
@@ -2604,7 +2670,7 @@ fn proxies_view(config: &AppConfig, api: Option<&Value>, awg_stats: &BTreeMap<St
                 if name == "DIRECT" || name == "REJECT" { continue; }
                 output.push(json!({
                     "id": name, "name": name, "protocol": protocol, "server": "Proxy provider",
-                    "latency": proxy_delay(live), "healthy": live.get("alive").and_then(Value::as_bool),
+                    "latency": fresh_delays.get(name).copied().or_else(|| proxy_delay(live)), "healthy": live.get("alive").and_then(Value::as_bool),
                     "udp": live.get("udp").and_then(Value::as_bool).unwrap_or(false),
                 }));
                 seen.insert(name.clone());
@@ -2612,7 +2678,7 @@ fn proxies_view(config: &AppConfig, api: Option<&Value>, awg_stats: &BTreeMap<St
         }
     }
     let direct = api_map.and_then(|map| map.get("DIRECT"));
-    output.push(json!({ "id": "DIRECT", "name": "DIRECT", "protocol": "direct", "server": "Локальный маршрут", "latency": 0, "healthy": true, "udp": true }));
+    output.push(json!({ "id": "DIRECT", "name": "DIRECT", "protocol": "direct", "server": "Локальный маршрут", "latency": null, "healthy": true, "udp": false }));
     let _ = direct;
     output.push(json!({ "id": "REJECT", "name": "REJECT", "protocol": "reject", "server": "Блокировка", "latency": null, "healthy": true, "udp": true }));
     output
@@ -2677,7 +2743,39 @@ fn group_value(name: &str, kind: GroupType, configured_members: &[String], api_m
 }
 
 fn proxy_delay(value: &Value) -> Option<u64> {
-    value.get("history").and_then(Value::as_array).and_then(|history| history.last()).and_then(|entry| entry.get("delay")).and_then(Value::as_u64)
+    value.get("history").and_then(Value::as_array).and_then(|history| history.last())
+        .and_then(|entry| entry.get("delay")).and_then(Value::as_u64).filter(|d| *d > 0)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct MeowDelaySample {
+    ms: u64,
+    unix_millis: u64,
+}
+
+fn record_meow_delays(working_dir: &str, entries: &BTreeMap<String, u64>) {
+    if entries.is_empty() { return; }
+    let cache_path = Path::new(working_dir).join("proxy-delay.json");
+    let now_ms = now_millis();
+    let mut map: BTreeMap<String, MeowDelaySample> = fs::read(&cache_path).ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    map.retain(|_, v| now_ms.saturating_sub(v.unix_millis) < 86_400_000);
+    for (name, ms) in entries {
+        if *ms > 0 {
+            map.insert(name.clone(), MeowDelaySample { ms: *ms, unix_millis: now_ms });
+        }
+    }
+    let _ = write_json_atomic(&cache_path, &map);
+}
+
+fn fresh_meow_delays(working_dir: &str) -> BTreeMap<String, u64> {
+    let now_ms = now_millis();
+    fs::read(Path::new(working_dir).join("proxy-delay.json")).ok()
+        .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, MeowDelaySample>>(&bytes).ok())
+        .map(|map| map.into_iter()
+            .filter(|(_, v)| v.ms > 0 && now_ms.saturating_sub(v.unix_millis) < 30 * 60_000)
+            .map(|(k, v)| (k, v.ms)).collect())
+        .unwrap_or_default()
 }
 
 fn config_proxy_protocol(proxy: &Proxy) -> &'static str {
@@ -3177,6 +3275,28 @@ mod tests {
         let mut fragment_on = settings.clone();
         fragment_on["tlsFragment"] = json!(true);
         assert!(server.dispatch("update_settings", &json!({ "settings": fragment_on })).is_err());
+    }
+
+    #[test]
+    fn proxy_delay_and_fresh_cache_unify_ping_and_hide_zero() {
+        assert_eq!(proxy_delay(&json!({ "history": [{ "delay": 0 }] })), None);
+        assert_eq!(proxy_delay(&json!({ "history": [{ "delay": 97 }] })), Some(97));
+        assert_eq!(proxy_delay(&json!({ "history": [] })), None);
+
+        let root = std::env::temp_dir().join(format!("purrwall-delay-test-{}-{}", std::process::id(), id()));
+        let _ = fs::create_dir_all(&root);
+        let dir = root.to_string_lossy().to_string();
+        record_meow_delays(&dir, &BTreeMap::from([("nodeA".to_owned(), 112_u64), ("nodeB".to_owned(), 0_u64)]));
+        let fresh = fresh_meow_delays(&dir);
+        assert_eq!(fresh.get("nodeA").copied(), Some(112));
+        assert!(!fresh.contains_key("nodeB"), "zero delay must never be cached as a valid ping");
+
+        let mut config = AppConfig::example();
+        config.proxies = Vec::new();
+        let view = proxies_view(&config, None, &BTreeMap::new(), &fresh);
+        let direct = view.iter().find(|p| p.get("name").and_then(Value::as_str) == Some("DIRECT")).unwrap();
+        assert!(direct.get("latency").unwrap().is_null(), "DIRECT latency must be null, not 0");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

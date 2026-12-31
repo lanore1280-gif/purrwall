@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router'
-import { Activity, Ban, Cable, CheckCircle2, ChevronDown, CircleGauge, Database as Dns, FlaskConical, Laptop, ListFilter, Menu, Moon, Pause, Play, RefreshCw, RotateCcw, Save, Settings, Shield, ShieldCheck, Sun, X, Zap } from 'lucide-react'
+import { Activity, Ban, Cable, CheckCircle2, ChevronDown, CircleGauge, Database as Dns, FlaskConical, Laptop, ListFilter, Menu, Moon, Pause, Play, RefreshCw, RotateCcw, Settings, Shield, Sun, X, Zap } from 'lucide-react'
 import { usePurrwall } from '@/hooks/usePurrwall'
 import { useTheme, type Theme } from '@/hooks/useTheme'
 import type { DashboardContext } from '@/hooks/useDashboard'
@@ -92,10 +92,9 @@ function Shell() {
       </div>
 
       <main id="main-content" className="main-content">
-        <div className="page-heading"><div><div className="heading-line"><h1>{title}</h1>{stale && <span className="stale-badge">Данные устарели</span>}</div><p>{subtitle}</p></div>{!['/', '/adblock', '/doh', '/dns'].includes(location.pathname) && <div className="page-actions">
-          <button className="button button-secondary" onClick={() => void call('validate')} disabled={!snapshot || busy !== null || snapshot?.applyJob?.running}><ShieldCheck />{busy === 'validate' ? 'Проверка…' : 'Проверить'}</button>
-          {snapshot?.dirty && <button className="button button-ghost" onClick={() => void call('revert')} disabled={busy !== null || snapshot?.applyJob?.running}><RotateCcw />Отменить</button>}
-          <button className="button button-secondary" onClick={() => void call('save')} disabled={!snapshot?.dirty || busy !== null || snapshot?.applyJob?.running}><Save />Сохранить</button>
+        <div className="page-heading"><div><div className="heading-line"><h1>{title}</h1>{stale && <span className="stale-badge">Данные устарели</span>}</div><p>{subtitle}</p></div>{snapshot?.dirty && !['/', '/adblock', '/doh', '/dns'].includes(location.pathname) && <div className="page-actions draft-apply-bar" role="group" aria-label="Несохранённые изменения конфигурации">
+          <span className="draft-apply-note">Есть изменения в черновике</span>
+          <button className="button button-ghost" onClick={() => void call('revert')} disabled={busy !== null || snapshot?.applyJob?.running}><RotateCcw />Отменить</button>
           <button className="button button-primary" onClick={() => void call('apply')} disabled={!snapshot || busy !== null || snapshot?.applyJob?.running}><Zap />{busy === 'apply' || snapshot?.applyJob?.running ? 'Применение…' : 'Сохранить и применить'}</button>
         </div>}</div>
         {snapshot?.applyJob?.running && <div className="apply-job-banner" role="status"><RefreshCw className="apply-spin" /><div><strong>Применяем изменения на роутере…</strong><span>{snapshot.applyJob.stage || 'Страница обновится автоматически — можно продолжать смотреть разделы.'}</span></div></div>}

@@ -18,12 +18,14 @@
 
 ---
 
-> **Status:** `0.1.1` (stable release) · **ARM64 (`aarch64`, musl)** architecture  
+> **Status:** `0.1.2` (stable release) · architectures **ARM64 (`aarch64`), ARMv7 (`armv7`), RISC-V 64 (`riscv64`), x86-64 (`x86_64`)** (musl)  
 > Supports both OpenWrt package managers — **`opkg`** (23.05 / 24.10) and **`apk`** (25.12+).
 
 ## Contents
 
+- [What's new in 0.1.2](#whats-new-in-012)
 - [What's new in 0.1.1](#whats-new-in-011)
+- [Full / Lite editions](docs/EDITIONS_AND_PLAN.md)
 - [Features](#features)
 - [Screenshots](#screenshots)
 - [Install from release](#install-from-release)
@@ -31,6 +33,15 @@
 - [Updating and uninstalling](#updating-and-uninstalling)
 - [Build from source](#build-from-source)
 - [Privacy and architecture](#privacy-and-architecture)
+
+## What's new in 0.1.2
+
+- **More routers supported, plus a lightweight build**: alongside ARM64 (`aarch64`) there are now builds for ARMv7 (`armv7`), RISC-V (`riscv64`) and x86-64 (`x86_64`). The installer offers **Full** (everything included) or **Lite** (VPN and tunnels only — for small flash and RAM, extras can be turned on if needed).
+- **The installer detects your router itself**: it picks the right download for the CPU, RAM and flash size. Run it right on the router (`purrwall-ssh.sh`) and just press `1`–`5` and `y`/`n`.
+- **Meow kernel picker with sizes**: see which kernel build is installed, its file size and live RAM usage, and switch between heavy and lean (`meow-tiny`) builds. Failed switches roll back automatically, and daily auto-update keeps your chosen kernel type.
+- **One consistent ping number**: list rows, Overview cards and pop-up messages now show the same value. AmneziaWG uses ICMP ping through the tunnel; Meow nodes use HTTP delay through the node. `DIRECT` shows “direct” instead of `0 ms`, and the DNS ping card is labelled as a direct (non-VPN) ping.
+- **Cleaner UI**: removed duplicate Save / Save & apply buttons and the second identical link-import form. A single apply bar appears only when there are unsaved changes.
+- **Amnezia `vpn://` subscription keys, ad blocking with stats, DNS-over-HTTPS with an iOS profile, and priority DNS list** are all included in `0.1.2` as well.
 
 ## What's new in 0.1.1
 
@@ -40,6 +51,41 @@
 - **DNS-over-HTTPS section**: on/off toggle (off by default), iOS/Android configuration profile & certificate download, custom external IP field for the server address, and traffic usage indicator.
 - **Priority VPN DNS**: list with **+ Add**, **↑ / ↓** priority arrows and **Check ping**; `dns-priority-daemon` fails over to the next reachable server and returns to the highest-priority one without restarting Meow.
 - **UI and stability**: contrast and overlap fixes, removed duplicate ping and redundant panels, country/service pills, and `rpcd` wrapper + ACL synced to exactly 40 methods.
+
+### Local bundle sizes, unified ping and UI deduplication (working tree update)
+
+Local `.tar.gz` sizes (MiB = 1 048 576 bytes, exact bytes in parentheses) from the latest rebuild with the current Rust controller and UI:
+
+| Архитектура CPU | Full `.tar.gz` | Lite `.tar.gz` | Контроллер внутри | Ядро внутри архива |
+| --- | --- | --- | --- | --- |
+| `aarch64` | 14.18 МиБ (14863608 Б) | 5.66 МиБ (5929987 Б) | 1.85 МиБ | Full: 15.21 МиБ; Lite: 7.59 МиБ |
+| `armv7` | 1.40 МиБ (1465975 Б) | 5.79 МиБ (6066695 Б) | 1.97 МиБ | Full: без ядра (`--no-kernel`, докачивается на роутере); Lite: 8.87 МиБ |
+| `riscv64` | 1.41 МиБ (1482860 Б) | 9.91 МиБ (10393202 Б) | 1.83 МиБ | Full: без ядра (`--no-kernel`, докачивается на роутере); Lite: 17.19 МиБ |
+| `x86_64` | 1.44 МиБ (1506977 Б) | 1.37 МиБ (1432303 Б) | 2.26 МиБ | Full: без ядра (`--no-kernel`, докачивается на роутере); Lite: без ядра (`--no-kernel`, скачивается на роутере) |
+
+- **Kernel switcher menu now shows sizes**: every dropdown option includes the approximate on-flash binary size for your router's exact CPU (for `tiny-upx` both extracted binary and download package size). Fork raw profiles that do not exist for the CPU (`riscv64`, `x86_64`) are marked “not available for this CPU” and disabled instead of failing at download time.
+- **One consistent ping everywhere**:
+  - AmneziaWG profiles are measured by **ICMP ping from the router through the tunnel interface to `1.1.1.1`** — in the list row, on the Overview region cards, and when clicking the per-row gauge (`test_proxy` on an AWG profile name runs the same interface ICMP probe instead of Meow's HTTP delay to a different URL). That removes the old 47 ms vs 98 ms split.
+  - Meow proxy nodes are measured by **HTTP delay through the node to `generate_204`**; `test_proxy` and `test_group` persist measured delays in `working_dir/proxy-delay.json` (fresh <30 min samples win over older `history.last()`), so rows, cards and toasts match. `0` is never treated as a valid ping.
+  - `DIRECT` renders **“напрямую”** (direct, `latency: null`) instead of `0 мс`. The Overview **DNS ping** card measures direct ICMP from the router to the DNS resolver outside the tunnel, so its number legitimately differs from VPN latency.
+- **No duplicate Save/Apply buttons or forms**: verified across all 9 sections in headless Chrome loading the real LuCI Bootstrap `cascade.css` (0 duplicate save/apply buttons in normal state, 0 low-contrast text nodes). The header no longer shows a permanent “Check” button or a disabled “Save” button; a single compact “unsaved draft” bar (`Revert` + `Save & apply`) appears only when `snapshot.dirty` is true. The duplicate second link-import form on Proxies is removed. Routing form buttons are “Apply list now” / “Save to draft only” / “Apply rule”. AdBlock exceptions use the single shared “Save and apply” button.
+
+## Full / Lite editions & multi-arch support (published in release 0.1.2)
+
+> **Release status:** **published on GitHub as release [`v0.1.2`](https://github.com/lanore1280-gif/purrwall/releases/tag/v0.1.2)**. The release page contains Full and Lite archives for `aarch64`, `armv7`, `riscv64` and `x86_64`, the `purrwall-ssh.sh` script and SHA-256 checksums. MIPS (`mipsel`/`mips`) builds are not included in release `0.1.2` and will be added separately via CI. Details: **[docs/EDITIONS_AND_PLAN.md](docs/EDITIONS_AND_PLAN.md)** (Russian detail + English tables) and **[openwrt/README.md](openwrt/README.md)**.
+
+- **Build architectures (`openwrt/build-variant.sh`)**: `aarch64`, `armv7` (one static musl softfloat controller `armv7-unknown-linux-musleabi`, plus exact Meow kernel `armv7` / `armv7-a9` / `armv7-sf` matched to router VFP/FPU), `riscv64`, `x86_64`, plus `mips` (`mips_24kc`) and `mipsel` (`mipsel_24kc`). Both controller and Meow cores are **Rust**; shell is only the OpenWrt OS boundary (`install.sh`, `init.d`, hotplug, `rpcd` wrapper).
+- **Package names**: `purrwall-<version>-<arch>.tar.gz` (Full) and `purrwall-<version>-<arch>-lite.tar.gz` (Lite), each with `.sha256`.
+- **Kernel profiles offered by the installer** (explicit choice, never forced UPX):
+  1. **`meow-tiny`** (Lite default): VLESS Reality/Vision, Hysteria2, Trojan, mux, DoH/DoT, TProxy/TUN; **no Shadowsocks/VMess/AnyTLS/ShadowTLS**. Raw ELF is ~7.96 MB on aarch64; measured live `VmRSS` on router was ~7.5–8 MB without blocklists and ~16.8 MB with blocklists loaded.
+  2. **`meow`** (fork `lightweight` profile): `tiny` **plus Shadowsocks, AnyTLS, VMess and ShadowTLS** (~9 MB raw on aarch64).
+  3. **`meow-full`**: logbook, traffic ledger, kernel WireGuard and extended fork extras — powerful high-flash/high-RAM routers only.
+  4. **`meow-tiny-upx`**: prebuilt UPX-packed tiny package (~3.6–3.8 MB), extracted only after verifying package SHA-256. Choose only for very tight non-compressed flash because UPX decompresses fully into RAM at startup. **We never apply UPX to binaries ourselves.**
+  5. **`upstream`**: official full `meow-rs` (~15–18 MB ELF, ~36 MB RSS measured in heavy config) for high-end devices and architectures like `riscv64`/`x86_64` where the fork ships no raw binary.
+- **VPN is always included in Lite**: Meow kernel, TPROXY policy routing, native AmneziaWG `.conf` / `vpn://` tunnels, one-click Amnezia Premium country switching, Rust controller and lightweight LuCI UI. Lite omits the 10 MB static `curl` — Amnezia gateway calls use the built-in **pure-Rust HTTP/1.1 client** through Meow's local proxy (verified live on the router with `curl` removed). Fonts use the system font stack instead of `.woff2` files.
+- **Extras prompted with `y/n`**: ad blocking, ad-block statistics daemon (asked when ad-block is on), DoH server and iOS/Android profiles (default `n`), background DNS priority daemon, watchdog and update auto-checks. Lite defaults extras to **off** (VPN works immediately); Full defaults them **on** and preserves existing `config.json` byte-for-byte on non-interactive upgrades.
+- **Kernel build switcher in the LuCI UI (“Ядро Meow” card)**: shows **which kernel build is currently installed** (`meow-tiny`, `meow` lightweight, `meow-full`, `tiny-upx` or official `meow-rs`) with its file size and live RSS, plus a **dropdown to switch to another kernel build** (e.g. heavy full ↔ lean tiny). Switching verifies SHA-256 and runs `meow -t` on your config before replacing, warns about unsupported `tiny` protocols and UPX trade-offs in a confirmation box, and auto-rolls back to `meow.bak` if the new kernel fails to start. Regular “Update Meow” and daily auto-update upgrade the *same* build profile rather than replacing tiny with heavy upstream.
+- **`install.sh` auto-detects the router**: OpenWrt `DISTRIB_ARCH` + `uname -m` + VFP/FPU presence (`armv7-sf` softfloat for Cortex-A9 without FPU), free flash space and filesystem type, total/available RAM (explicit warning when `< 32 MB` RAM). Menu uses numbers and `y/n` (Enter accepts the shown default): PurrWall version (`0`/Enter = offline local archive), Full/Lite, Meow profile and release version (verified available for your CPU before install), extras. CLI flags (`--non-interactive`, `--lite`, `--kernel=tiny`, `--meow-version`, `--with-adblock`, `--no-doh`, etc.) and `--dry-run` (zero system changes) are supported. The on-router `installer/purrwall-ssh.sh` wizard also auto-detects CPU architecture and offers Lite/Full, staging downloads on flash rather than `/tmp` RAM.
 
 ## Features
 
@@ -141,13 +187,13 @@ sh /tmp/purrwall-ssh.sh
 
 ### Commands (on the router over SSH)
 
-Download `purrwall-0.1.1-aarch64.tar.gz` and `purrwall-0.1.1-aarch64.tar.gz.sha256` from the [Releases page](https://github.com/lanore1280-gif/purrwall/releases) and copy them to `/tmp` on your router (or download directly on the router with `uclient-fetch`).
+Download `purrwall-0.1.2-aarch64.tar.gz` and `purrwall-0.1.2-aarch64.tar.gz.sha256` from the [Releases page](https://github.com/lanore1280-gif/purrwall/releases) and copy them to flash on your router (e.g. `/etc/.pw-install` instead of `/tmp` RAM disk).
 
 ```sh
-cd /tmp
-sha256sum -c purrwall-0.1.1-aarch64.tar.gz.sha256
-tar -xzf purrwall-0.1.1-aarch64.tar.gz -C /tmp
-cd /tmp/purrwall-0.1.1-aarch64
+mkdir -p /etc/.pw-install && cd /etc/.pw-install
+sha256sum -c purrwall-0.1.2-aarch64.tar.gz.sha256
+tar -xzf purrwall-0.1.2-aarch64.tar.gz
+cd purrwall-0.1.2-aarch64
 ./install.sh
 ```
 
@@ -174,7 +220,7 @@ Next, inside the PurrWall UI:
 - **Updating:** use the *Update PurrWall* / *Update Meow* buttons in the Updates panel (Overview and Settings), or run `./install.sh` from a newer archive. The update repository defaults to `https://github.com/lanore1280-gif/purrwall` (an empty value in an older config automatically falls back to this URL). **Two independent daily auto-update switches** — one for Meow and one for PurrWall — are available and off by default. Both `/etc/config/purrwall` and `/etc/purrwall/config.json` are preserved on upgrade. The bundle ships official Meow `v0.33.3`, which can be updated to a newer release (verified with `v0.34.1`) right from the UI.
 - **Uninstall (keep configuration):**
   ```sh
-  /tmp/purrwall-0.1.1-aarch64/uninstall.sh
+  /etc/.pw-install/purrwall-0.1.2-aarch64/uninstall.sh
   ```
 - **Full purge (remove configs, Meow, and PurrWall-managed UCI profiles):**
   ```sh
@@ -193,8 +239,8 @@ PATH="/c/Program Files/nodejs:$PATH" bash openwrt/build-bundle.sh
 
 Output in `dist/`:
 
-- `dist/purrwall-0.1.1-aarch64.tar.gz`
-- `dist/purrwall-0.1.1-aarch64.tar.gz.sha256`
+- `dist/purrwall-0.1.2-aarch64.tar.gz`
+- `dist/purrwall-0.1.2-aarch64.tar.gz.sha256`
 
 The official update repository `https://github.com/lanore1280-gif/purrwall` is preconfigured in the build (editable in Settings).
 

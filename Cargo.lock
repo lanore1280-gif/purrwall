@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "purrwall-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "purrwall-controller",
  "purrwall-core",
@@ -434,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "purrwall-controller"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes",
  "cbc",
@@ -452,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "purrwall-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "miniz_oxide",
  "p256",

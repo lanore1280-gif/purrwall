@@ -360,8 +360,8 @@ export default function Routing() {
         />
         {errors[mainKey] && <p className="form-error" role="alert">{errors[mainKey]}</p>}
         <div className="user-list-section-footer">
-          <button type="submit" className="button button-primary" disabled={ifDisabled}>Сохранить и применить сейчас</button>
-          <button type="button" className="button button-secondary" disabled={ifDisabled} onClick={() => void saveListOnly(mainKey, mainDraft)}>Сохранить без применения</button>
+          <button type="submit" className="button button-primary" disabled={ifDisabled}>Применить список сейчас</button>
+          <button type="button" className="button button-secondary" disabled={ifDisabled} onClick={() => void saveListOnly(mainKey, mainDraft)}>Только в черновик</button>
           {baseMain && <button type="button" className="button button-secondary" disabled={ifDisabled} onClick={() => clearDraft(mainKey)}>Сбросить правки</button>}
         </div>
       </form>
@@ -395,7 +395,7 @@ export default function Routing() {
                 listTargets={listTargets}
               />
               <div className="user-list-section-footer">
-                <button type="submit" className="button button-primary button-small" disabled={ifDisabled}>Сохранить и применить сейчас</button>
+                <button type="submit" className="button button-primary button-small" disabled={ifDisabled}>Применить список</button>
                 <button type="button" className="button button-secondary button-small" disabled={ifDisabled} onClick={() => { clearDraft(key); setExpanded((prev) => ({ ...prev, [key]: false })) }}>Отмена</button>
               </div>
             </form>}
@@ -427,7 +427,7 @@ export default function Routing() {
                 <InlineRuleFields value={ruleDraft} onChange={setRuleDraft} targets={targets} idPrefix={rule.id} />
                 {errors.__editRule && <p className="form-error" role="alert">{errors.__editRule}</p>}
                 <div className="user-list-section-footer">
-                  <button type="button" className="button button-primary button-small" disabled={ifDisabled} onClick={() => void applyEditedRule()}>Сохранить и применить</button>
+                  <button type="button" className="button button-primary button-small" disabled={ifDisabled} onClick={() => void applyEditedRule()}>Применить правило</button>
                   <button type="submit" className="button button-secondary button-small" disabled={ifDisabled}>В черновик</button>
                   <button type="button" className="button button-secondary button-small" onClick={() => { setEditingId(null); setRuleDraft(null) }}>Отмена</button>
                 </div>

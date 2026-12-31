@@ -4,15 +4,34 @@
 
 REPO="https://github.com/lanore1280-gif/purrwall"
 API_LATEST="https://api.github.com/repos/lanore1280-gif/purrwall/releases/latest"
-FALLBACK_ASSET="purrwall-0.1.1-aarch64.tar.gz"
+WORK_DIR=$(mktemp -d /etc/.purrwall-ssh.XXXXXX 2>/dev/null || mktemp -d /tmp/purrwall-ssh.XXXXXX)
+STAGE_DIR="/etc/.purrwall-ssh-stage"
+mkdir -p "$STAGE_DIR" 2>/dev/null || STAGE_DIR="$WORK_DIR"
+
+OW_ARCH=$(sed -n "s/^DISTRIB_ARCH=['\"]*\([^'\"]*\)['\"]*/\1/p" /etc/openwrt_release 2>/dev/null | head -n 1)
+UNAME_M=$(uname -m)
+case "$OW_ARCH $UNAME_M" in
+    *aarch64*|*arm64*) PW_ARCH="aarch64" ;;
+    *x86_64*|*amd64*) PW_ARCH="x86_64" ;;
+    *riscv64*) PW_ARCH="riscv64" ;;
+    *mipsel*) PW_ARCH="mipsel" ;;
+    *mips*) PW_ARCH="mips" ;;
+    *arm*) PW_ARCH="armv7" ;;
+    *) PW_ARCH="$UNAME_M" ;;
+esac
+EDITION="full"
+INSTALL_EXTRA_ARGS=""
+
+FALLBACK_ASSET="purrwall-0.1.2-$PW_ARCH.tar.gz"
 ASSET_NAME="$FALLBACK_ASSET"
 SHA_ASSET="$ASSET_NAME.sha256"
-PKG_PATH="/tmp/$ASSET_NAME"
-SHA_PATH="/tmp/$SHA_ASSET"
-REL_JSON="/tmp/purrwall-rel-$$.json"
+PKG_PATH="$STAGE_DIR/$ASSET_NAME"
+SHA_PATH="$STAGE_DIR/$SHA_ASSET"
+REL_JSON="$WORK_DIR/rel.json"
 
 cleanup_tmp() {
-    rm -f "$REL_JSON" /tmp/pw-snap-$$.json /tmp/pw-nl-$$.json
+    rm -rf "$WORK_DIR"
+    rm -f /tmp/pw-snap-$$.json /tmp/pw-wan-$$.json
 }
 trap cleanup_tmp 0 INT TERM
 
@@ -98,24 +117,44 @@ find_asset_url() {
 }
 
 detect_asset_name() {
-    # Pick the first purrwall*.tar.gz (non-sha256) asset of the latest release.
+    # Exact arch/edition asset first; Lite falls back to Full for same arch if Lite asset is not published.
+    want_suffix="-$PW_ARCH.tar.gz"
+    [ "$EDITION" = "lite" ] && want_suffix="-$PW_ARCH-lite.tar.gz"
     i=0
-    while [ "$i" -lt 40 ]; do
+    while [ "$i" -lt 60 ]; do
         an=$(jsonfilter -i "$REL_JSON" -e "@.assets[$i].name" 2>/dev/null || true)
         [ -z "$an" ] && break
         case "$an" in
-            purrwall*.tar.gz)
-                case "$an" in *.sha256) ;; *)
-                    ASSET_NAME="$an"
-                    SHA_ASSET="$ASSET_NAME.sha256"
-                    PKG_PATH="/tmp/$ASSET_NAME"
-                    SHA_PATH="/tmp/$SHA_ASSET"
-                    return 0
-                esac
-                ;;
+            purrwall*"$want_suffix") ASSET_NAME="$an"; break ;;
         esac
         i=$((i + 1))
     done
+    if [ "$i" -ge 60 ] || [ -z "${an:-}" ]; then
+        # Second pass: any non-lite Full asset for this exact architecture.
+        i=0
+        found=""
+        while [ "$i" -lt 60 ]; do
+            an=$(jsonfilter -i "$REL_JSON" -e "@.assets[$i].name" 2>/dev/null || true)
+            [ -z "$an" ] && break
+            case "$an" in
+                purrwall*"-$PW_ARCH.tar.gz") found="$an"; break ;;
+            esac
+            i=$((i + 1))
+        done
+        if [ -n "$found" ]; then
+            [ "$EDITION" = "lite" ] && echo "Lite-архива для $PW_ARCH в этом релизе нет — беру Full (допы выключу флагами)."
+            ASSET_NAME="$found"
+        fi
+    fi
+    if [ "$EDITION" = "lite" ]; then
+        # Ensure inner install.sh applies Lite defaults even when Full tarball was used.
+        INSTALL_EXTRA_ARGS="--lite"
+    else
+        INSTALL_EXTRA_ARGS="--full"
+    fi
+    SHA_ASSET="$ASSET_NAME.sha256"
+    PKG_PATH="$STAGE_DIR/$ASSET_NAME"
+    SHA_PATH="$STAGE_DIR/$SHA_ASSET"
 }
 
 fetch_asset() {
@@ -135,6 +174,8 @@ fetch_asset() {
         esac
         rm -f "$2"
     fi
+    tag=$(jsonfilter -i "$REL_JSON" -e '@.tag_name' 2>/dev/null || true)
+    [ -n "$tag" ] && uclient-fetch -q -T 60 -O "$2" "$REPO/releases/download/$tag/$1" 2>/dev/null && [ -s "$2" ] && return 0
     uclient-fetch -q -T 45 -O "$2" "$REPO/releases/latest/download/$1" 2>/dev/null && [ -s "$2" ]
 }
 
@@ -193,31 +234,26 @@ download_pkg_and_sha() {
 }
 
 router_preflight() {
-    arch=$(uname -m)
-    if [ "$arch" != "aarch64" ]; then
-        echo "Пакет собран под ARM64 (aarch64), а у роутера архитектура '$arch'. Ничего не менялось."
-        return 1
-    fi
-    tmp_mb=$(( $(df -Pk /tmp | awk 'NR==2{print $4}') / 1024 ))
+    case "$PW_ARCH" in
+        aarch64|armv7|x86_64|riscv64|mips|mipsel) ;;
+        *) echo "Неподдерживаемая архитектура: $UNAME_M ($OW_ARCH). Ничего не менялось."; return 1 ;;
+    esac
+    mem_mb=$(( $(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0) / 1024 ))
     ovl_kb=$( (df -Pk /overlay 2>/dev/null || df -Pk /) | awk 'NR==2{print $4}')
     ovl_mb=$(( ${ovl_kb:-0} / 1024 ))
-    if [ "$tmp_mb" -lt 40 ]; then
-        echo "Мало свободной RAM в /tmp (${tmp_mb} МБ, нужно >= 40). Освободите /tmp."
-        return 1
+    echo "Обнаружено: uname=$UNAME_M (пакет $PW_ARCH), ОЗУ всего ${mem_mb} МБ, свободно на flash ${ovl_mb} МБ."
+    if [ "${ovl_mb}" -lt 12 ]; then
+        echo "Свободно на flash только ${ovl_mb} МБ — для Lite рекомендуется >= 14 МБ, для Full >= 28 МБ (ядро скачивается отдельно и тоже занимает место)."
     fi
-    if [ "$ovl_mb" -lt 22 ]; then
-        echo "Мало свободного места на flash (${ovl_mb} МБ, нужно >= 22). Установка остановлена."
-        return 1
-    fi
-    echo "Проверка роутера OK: $arch, /tmp свободно ${tmp_mb} МБ, flash ${ovl_mb} МБ."
+    # Large staging is on flash (overlay), NOT /tmp tmpfs, so low-RAM routers do not OOM.
     return 0
 }
 
 backup_on_router() {
     stamp=$(date +%Y%m%d-%H%M%S)
-    bak="/tmp/purrwall-config-backup-${stamp}.tar.gz"
+    bak="$STAGE_DIR/purrwall-config-backup-${stamp}.tar.gz"
     if tar -czf "$bak" -C / etc/purrwall /etc/config/purrwall 2>/dev/null; then
-        echo "[OK] Копия конфигов сохранена на роутере (RAM): $bak"
+        echo "[OK] Копия конфигов сохранена на роутере (flash): $bak"
         echo "Забрать на ПК по SSH можно командой: ssh root@<IP> 'cat $bak' > purrwall-config-backup.tar.gz"
         echo "Внимание: в архиве личные ключи — не выкладывайте его в публичный доступ."
     else
@@ -226,7 +262,7 @@ backup_on_router() {
 }
 
 do_download() {
-    echo "Скачиваю $ASSET_NAME на роутер в /tmp (служба и настройки не меняются)..."
+    echo "Скачиваю $ASSET_NAME на роутер во flash (служба и настройки не меняются)..."
     download_pkg_and_sha || return 1
     echo "[OK] Архив готов на роутере: $PKG_PATH (SHA-256 проверен)"
     return 0
@@ -257,10 +293,10 @@ do_diag() {
             echo "Списки:${ul:- нет}"
         fi
     fi
-    if ubus call network.interface.NL status >/tmp/pw-nl-$$.json 2>/dev/null; then
-        nlup=$(jsonfilter -i /tmp/pw-nl-$$.json -e '@.up' 2>/dev/null)
-        echo "Интерфейс NL: up=$nlup"
-        rm -f /tmp/pw-nl-$$.json
+    if ubus call network.interface.wan status /tmp/pw-wan-$$.json >/tmp/pw-wan-$$.json 2>/dev/null; then
+        wanup=$(jsonfilter -i /tmp/pw-wan-$$.json -e '@.up' 2>/dev/null)
+        echo "Интерфейс WAN: up=$wanup"
+        rm -f /tmp/pw-wan-$$.json
     fi
     ping -c 1 -W 3 1.1.1.1 >/dev/null 2>&1 && echo "Пинг 1.1.1.1 с роутера: OK" || echo "Пинг 1.1.1.1 с роутера: нет ответа (проверьте WAN)"
     echo "[OK] Диагностика без изменений настроек."
@@ -268,7 +304,15 @@ do_diag() {
 
 do_install() {
     router_preflight || return 1
-    if ! ask_yn "Установить/обновить PurrWall сейчас? Конфиги, списки и профили сохраняются." y; then
+    ed_def="n"
+    mem_now=$(( $(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0) / 1024 ))
+    [ "$mem_now" -gt 0 ] && [ "$mem_now" -lt 128 ] && ed_def="y"
+    if [ "${PW_YES:-0}" = "1" ] || [ "${PW_EDITION:-}" = "lite" ]; then EDITION="lite"
+    elif [ "${PW_EDITION:-}" = "full" ]; then EDITION="full"
+    elif ask_yn "Поставить Lite-режим (VPN в ядре, допы по минимуму; для 8-16 МБ flash / 16-64 МБ ОЗУ)?" "$ed_def"; then EDITION="lite"
+    else EDITION="full"; fi
+    echo "Выбран режим: $EDITION"
+    if ! ask_yn "Установить/обновить PurrWall ($EDITION) сейчас? Конфиги, списки и профили сохраняются." y; then
         echo "Отменено пользователем."
         return 0
     fi
@@ -278,23 +322,24 @@ do_install() {
     fi
     backup_on_router
 
-    rm -rf /tmp/purrwall-ssh-inst
-    mkdir -p /tmp/purrwall-ssh-inst
-    tar -xzf "$PKG_PATH" -C /tmp/purrwall-ssh-inst || { echo "Ошибка распаковки архива"; return 1; }
-    dir=$(ls -d /tmp/purrwall-ssh-inst/purrwall-* 2>/dev/null | head -n 1)
+    inst_dir="$STAGE_DIR/unpack"
+    rm -rf "$inst_dir"
+    mkdir -p "$inst_dir"
+    tar -xzf "$PKG_PATH" -C "$inst_dir" || { echo "Ошибка распаковки архива"; return 1; }
+    dir=$(ls -d "$inst_dir"/purrwall-* 2>/dev/null | head -n 1)
     if [ -z "$dir" ] || [ ! -f "$dir/install.sh" ]; then
         echo "В архиве не найден install.sh"
         return 1
     fi
 
-    echo "Запускаю install.sh прямо на роутере (с сохранением конфигов)..."
-    ( cd "$dir" && chmod 755 ./install.sh && ./install.sh )
+    echo "Запускаю install.sh прямо на роутере (неинтерактивный режим, конфиги сохраняются)..."
+    ( cd "$dir" && chmod 755 ./install.sh && PURRWALL_NONINTERACTIVE=1 ./install.sh --non-interactive $INSTALL_EXTRA_ARGS )
     rc=$?
     if [ "$rc" != "0" ]; then
         echo "[WARN] install.sh завершился с кодом $rc — проверяю состояние службы..."
     fi
 
-    rm -rf /tmp/purrwall-ssh-inst
+    rm -rf "$inst_dir"
     rm -f "$PKG_PATH" "$SHA_PATH"
 
     echo ""
@@ -316,18 +361,20 @@ do_uninstall() {
     else
         arg=""
     fi
+    EDITION="full"
     echo "Скачиваю пакет для получения штатного uninstall.sh..."
     download_pkg_and_sha || return 1
-    rm -rf /tmp/purrwall-uninst-tmp
-    mkdir -p /tmp/purrwall-uninst-tmp
-    tar -xzf "$PKG_PATH" -C /tmp/purrwall-uninst-tmp || return 1
-    u=$(ls -d /tmp/purrwall-uninst-tmp/purrwall-*/uninstall.sh 2>/dev/null | head -n 1)
+    udir="$STAGE_DIR/uninstall"
+    rm -rf "$udir"
+    mkdir -p "$udir"
+    tar -xzf "$PKG_PATH" -C "$udir" || return 1
+    u=$(ls -d "$udir"/purrwall-*/uninstall.sh 2>/dev/null | head -n 1)
     if [ -z "$u" ]; then
         echo "uninstall.sh в архиве не найден."
         return 1
     fi
     sh "$u" $arg
-    rm -rf /tmp/purrwall-uninst-tmp
+    rm -rf "$udir"
     rm -f "$PKG_PATH" "$SHA_PATH"
     echo "[OK] Удаление завершено. Интернет без VPN проверяется штатно (шлюз снят)."
 }
@@ -337,8 +384,8 @@ show_menu() {
     echo "======== Установщик PurrWall прямо на роутере (SSH) ========"
     echo "  [1] Установить / обновить PurrWall (авто, конфиги и списки сохраняются)"
     echo "  [2] Проверить состояние роутера и сети (ничего не меняет)"
-    echo "  [3] Скачать пакет на роутер в /tmp и проверить SHA-256 (без установки)"
-    echo "  [4] Сделать резервную копию конфигов на роутере (в /tmp)"
+    echo "  [3] Скачать пакет на роутер во flash и проверить SHA-256 (без установки)"
+    echo "  [4] Сделать резервную копию конфигов на роутере (на flash)"
     echo "  [5] Удалить PurrWall (y/n: сохранять конфиги или удалить полностью)"
     echo "  [0] Выход (или q)"
 }

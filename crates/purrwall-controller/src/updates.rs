@@ -27,6 +27,242 @@ use crate::uci::ServiceSettings;
 
 pub const DEFAULT_MEOW_REPO: &str = "https://github.com/madeye/meow-rs";
 pub const DEFAULT_PURRWALL_REPO: &str = "https://github.com/lanore1280-gif/purrwall";
+pub const DEFAULT_FORK_REPO: &str = "https://github.com/mrFrok/meow-openwrt";
+
+pub fn is_valid_kernel_profile(id: &str) -> bool {
+    matches!(id, "tiny" | "meow" | "full" | "tiny-upx" | "upstream")
+}
+
+fn is_safe_tag_hint(tag: &str) -> bool {
+    let t = tag.trim();
+    !t.is_empty() && t.len() <= 64 && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+pub fn kernel_profile_label(id: &str) -> String {
+    match id {
+        "tiny" => "meow-tiny (лёгкое)".to_owned(),
+        "meow" => "meow lightweight (среднее, +SS/VMess/AnyTLS)".to_owned(),
+        "full" => "meow-full (расширенное форка)".to_owned(),
+        "tiny-upx" => "meow-tiny-upx (лёгкое, сжатое UPX)".to_owned(),
+        "upstream" => "meow-rs (официальное полное)".to_owned(),
+        _ => format!("Meow ({id})"),
+    }
+}
+
+fn profile_source_label(id: &str) -> &'static str {
+    match id { "upstream" => "upstream", _ => "fork" }
+}
+
+fn profile_hint(id: &str) -> &'static str {
+    match id {
+        "tiny" => "Минимум ОЗУ (~7,5–8 МБ в простое без списков рекламы). VLESS Reality/Vision, Hysteria2, Trojan, mux. Без Shadowsocks, VMess, AnyTLS, ShadowTLS.",
+        "meow" => "Средний профиль форка (пакет `meow`): tiny + Shadowsocks, AnyTLS, VMess, ShadowTLS. Для большинства подписок с запасом ОЗУ от 48–64 МБ.",
+        "full" => "Максимальный набор форка: logbook, traffic ledger, kernel WireGuard. Только для мощных роутеров с большим запасом flash и ОЗУ.",
+        "tiny-upx" => "Тот же набор протоколов, что у tiny, но пакет для скачивания ~3,4–3,7 МБ (файл после распаковки ~3,6–4,1 МБ). UPX распаковывается в ОЗУ целиком при старте.",
+        _ => "Официальный полный meow-rs: максимальная совместимость протоколов, самый большой расход flash (~16 МБ) и ОЗУ (~36 МБ в тяжёлой конфигурации).",
+    }
+}
+
+pub fn fork_suffix_for(distrib_arch: &str, uname_arch: &str, has_vfp: bool) -> String {
+    let d = distrib_arch.trim();
+    let u = uname_arch.trim();
+    if d.starts_with("aarch64") || matches!(u, "aarch64" | "arm64") {
+        "aarch64".to_owned()
+    } else if d.starts_with("mipsel") {
+        "mipsel".to_owned()
+    } else if d.starts_with("mips") {
+        "mips".to_owned()
+    } else if u == "x86_64" || u == "amd64" {
+        String::new()
+    } else if u.starts_with("riscv") || d.starts_with("riscv") {
+        String::new()
+    } else if d == "arm_cortex-a9" {
+        if has_vfp { "armv7-a9".to_owned() } else { "armv7-sf".to_owned() }
+    } else if d.starts_with("arm_cortex-a9") {
+        "armv7-a9".to_owned()
+    } else if d.starts_with("arm") || u.starts_with("arm") {
+        if has_vfp || d.starts_with("arm_cortex-a") { "armv7".to_owned() } else { "armv7-sf".to_owned() }
+    } else {
+        String::new()
+    }
+}
+
+pub fn pkg_arch_for(distrib_arch: &str, uname_arch: &str, fork_suffix: &str) -> String {
+    let d = distrib_arch.trim();
+    if !d.is_empty() { return d.to_owned(); }
+    match fork_suffix {
+        "aarch64" => "aarch64_generic".to_owned(),
+        "armv7-a9" => "arm_cortex-a9".to_owned(),
+        "armv7-sf" => "arm_cortex-a7".to_owned(),
+        "armv7" => "arm_cortex-a7_neon-vfpv4".to_owned(),
+        "mips" => "mips_24kc".to_owned(),
+        "mipsel" => "mipsel_24kc".to_owned(),
+        _ if uname_arch == "x86_64" => "x86_64".to_owned(),
+        _ => d.to_owned(),
+    }
+}
+
+pub fn sha256_for_name(sums: &str, filename: &str) -> Option<String> {
+    for line in sums.lines() {
+        let mut parts = line.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next()?.trim_start_matches('*');
+        if name == filename && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn read_router_cpu_info() -> (String, bool) {
+    #[cfg(unix)]
+    {
+        let da = fs::read_to_string("/etc/openwrt_release").ok()
+            .and_then(|t| t.lines().find_map(|l| l.strip_prefix("DISTRIB_ARCH=")).map(|v| v.trim_matches(|c: char| c == '\'' || c == '"').to_owned()))
+            .unwrap_or_default();
+        let vfp = fs::read_to_string("/proc/cpuinfo").ok()
+            .and_then(|t| t.lines().find(|l| l.starts_with("Features")).map(|l| l.contains("vfp")))
+            .unwrap_or(false);
+        (da, vfp)
+    }
+    #[cfg(not(unix))]
+    { (String::new(), true) }
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn meow_rss_mb() -> Option<f64> {
+    #[cfg(unix)]
+    {
+        let entries = fs::read_dir("/proc").ok()?;
+        for e in entries.flatten().take(2048) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.bytes().all(|b| b.is_ascii_digit()) { continue; }
+            let p = e.path();
+            let comm = fs::read_to_string(p.join("comm")).unwrap_or_default();
+            if comm.trim() != "meow" { continue; }
+            let st = fs::read_to_string(p.join("status")).unwrap_or_default();
+            for line in st.lines() {
+                if let Some(rest) = line.strip_prefix("VmRSS:") {
+                    if let Some(kb) = rest.split_whitespace().next().and_then(|v| v.parse::<u64>().ok()) {
+                        return Some(((kb as f64 / 1024.0) * 10.0).round() / 10.0);
+                    }
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(unix))]
+    { None }
+}
+
+/// Reads recorded kernel profile if its SHA-256 still matches the live binary; else falls back to upstream.
+pub fn current_kernel_profile_id(settings: &ServiceSettings, paths: &UpdatePaths) -> String {
+    let sha = sha256_file(&paths.meow_bin).unwrap_or_default();
+    if !sha.is_empty() {
+        if let Ok(raw) = fs::read_to_string(paths.state_dir.join("meow-kernel.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                let rsha = v.get("sha256").and_then(Value::as_str).unwrap_or("");
+                if rsha == sha {
+                    let p = v.get("profile").and_then(Value::as_str).unwrap_or("");
+                    if is_valid_kernel_profile(p) { return p.to_owned(); }
+                }
+            }
+        }
+    }
+    let _ = settings;
+    "upstream".to_owned()
+}
+
+fn approx_mb_from_bytes(bytes: u64) -> f64 {
+    ((bytes as f64 / 1_048_576.0) * 10.0).round() / 10.0
+}
+
+/// Approximate installed binary size on disk per profile and fork CPU suffix (bytes).
+fn profile_binary_bytes(profile: &str, fork_suffix: &str) -> u64 {
+    match (profile, fork_suffix) {
+        ("tiny", "aarch64") => 7_963_904,
+        ("tiny", "armv7") => 9_299_460,
+        ("tiny", "armv7-a9") => 9_320_000,
+        ("tiny", "armv7-sf") => 9_330_000,
+        ("tiny", "mipsel") => 11_170_000,
+        ("tiny", "mips") => 10_700_000,
+        ("meow", "aarch64") => 9_080_000,
+        ("meow", "armv7") => 10_020_000,
+        ("meow", "armv7-a9") => 10_030_000,
+        ("meow", "armv7-sf") => 10_050_000,
+        ("meow", "mipsel") => 12_020_000,
+        ("meow", "mips") => 11_490_000,
+        ("full", "aarch64") => 12_580_000,
+        ("full", "armv7") => 14_390_000,
+        ("full", "armv7-a9") => 14_410_000,
+        ("full", "armv7-sf") => 14_430_000,
+        ("full", "mipsel") => 18_070_000,
+        ("full", "mips") => 16_290_000,
+        ("tiny-upx", "aarch64") => 3_796_128,
+        ("tiny-upx", "mipsel") => 4_100_000,
+        ("tiny-upx", "armv7") | ("tiny-upx", "armv7-a9") | ("tiny-upx", "armv7-sf") | ("tiny-upx", "mips") => 3_950_000,
+        ("upstream", "aarch64") => 17_975_272,
+        ("upstream", "x86_64") => 17_000_000,
+        _ => 17_200_000,
+    }
+}
+
+fn profile_package_bytes(profile: &str, fork_suffix: &str) -> u64 {
+    if profile != "tiny-upx" {
+        return profile_binary_bytes(profile, fork_suffix);
+    }
+    match fork_suffix {
+        "aarch64" => 3_550_000,
+        "armv7" | "armv7-a9" | "armv7-sf" => 3_660_000,
+        "mipsel" => 3_830_000,
+        "mips" => 3_620_000,
+        _ => 3_660_000,
+    }
+}
+
+fn kernel_profiles_catalog(paths: &UpdatePaths) -> Vec<Value> {
+    let (distrib_arch, has_vfp) = read_router_cpu_info();
+    let fork_suffix = fork_suffix_for(&distrib_arch, &paths.arch, has_vfp);
+    let fork_ok = !fork_suffix.is_empty();
+    let size_key = if fork_suffix.is_empty() { "aarch64" } else { fork_suffix.as_str() };
+    ["tiny", "meow", "full", "tiny-upx", "upstream"].iter()
+        .map(|p| {
+            let available = *p == "upstream" || fork_ok;
+            let approx_mb = approx_mb_from_bytes(profile_binary_bytes(p, size_key));
+            let package_mb = approx_mb_from_bytes(profile_package_bytes(p, size_key));
+            json!({
+                "id": p,
+                "label": kernel_profile_label(p),
+                "hint": profile_hint(p),
+                "available": available,
+                "approxMb": approx_mb,
+                "packageMb": package_mb,
+            })
+        })
+        .collect()
+}
+
+pub fn kernel_info_view(settings: &ServiceSettings) -> Value {
+    let paths = UpdatePaths::from_service(settings);
+    let profile = current_kernel_profile_id(settings, &paths);
+    let size = fs::metadata(&paths.meow_bin).map(|m| m.len()).unwrap_or(0);
+    let version = meow_version_of(&paths.meow_bin).unwrap_or_default();
+    let binary_mb = ((size as f64 / 1_048_576.0) * 10.0).round() / 10.0;
+    json!({
+        "profile": profile,
+        "label": kernel_profile_label(&profile),
+        "hint": profile_hint(&profile),
+        "source": profile_source_label(&profile),
+        "version": version,
+        "binaryMb": binary_mb,
+        "rssMb": meow_rss_mb(),
+        "profiles": kernel_profiles_catalog(&paths),
+    })
+}
+
 pub const AUTO_CHECK_INTERVAL_SECS: u64 = 86_400;
 pub const PURRWALL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -278,18 +514,168 @@ impl UpdateEngine {
     }
 
     pub fn update_meow_with_progress(&self, cb: &dyn Fn(u8, &str, u64, u64)) -> Result<String> {
+        // Never silently replace a lean fork kernel (e.g. meow-tiny) with heavy upstream
+        // on a normal "update Meow" click or auto-update: keep updating the same profile.
+        let env_profile = std::env::var("PURRWALL_KERNEL_PROFILE").unwrap_or_default();
+        let env_tag = std::env::var("PURRWALL_KERNEL_TAG").unwrap_or_default();
+        if !env_profile.trim().is_empty() {
+            let hint = if env_tag.trim().is_empty() { None } else { Some(env_tag.trim()) };
+            return self.update_meow_profile_with_progress(env_profile.trim(), hint, cb);
+        }
+        let current = current_kernel_profile_id(&self.settings, &self.paths);
+        if matches!(current.as_str(), "tiny" | "meow" | "full" | "tiny-upx") {
+            return self.update_meow_profile_with_progress(&current, None, cb);
+        }
+        self.update_meow_upstream_with_progress(None, cb)
+    }
+
+    fn update_meow_upstream_with_progress(&self, tag_hint: Option<&str>, cb: &dyn Fn(u8, &str, u64, u64)) -> Result<String> {
         cb(2, "Получение информации о релизе Meow…", 0, 0);
         let config = self.load_active_config()?;
         let repo = config.updates.meow_repo.trim();
         let repo = if repo.is_empty() { DEFAULT_MEOW_REPO } else { repo };
-        let release = fetch_latest_release(repo)?;
-        let asset = select_meow_asset(&release, &self.paths.arch)?;
+        let release = fetch_release_or_latest(repo, tag_hint)?;
+        let asset = select_meow_asset(&release, &self.paths.arch)?.clone();
         let tag = release.tag.trim_start_matches('v').to_owned();
 
-        let work = make_temp_work(&self.paths.tmp_dir, "meow")?;
-        let result = self.perform_meow_update(&config, &work, &asset, &tag, &release.assets, cb);
+        let work = make_temp_work(&self.kernel_stage_base(), "meow")?;
+        let result = self.perform_meow_update(&config, &work, &asset, &tag, &release.assets, cb).map(|msg| {
+            let _ = self.record_kernel_install(&self.paths, "upstream", "upstream", repo, &release.tag);
+            msg
+        });
         let _ = fs::remove_dir_all(&work);
         result
+    }
+
+    fn kernel_stage_base(&self) -> PathBuf {
+        // Stage kernel downloads on flash overlay rather than tmpfs /tmp so 16-32 MB RAM routers do not OOM.
+        if cfg!(unix) && Path::new("/etc/openwrt_release").is_file() {
+            let d = PathBuf::from("/etc/.purrwall-kernel-dl");
+            if fs::create_dir_all(&d).is_ok() { return d; }
+        }
+        self.paths.tmp_dir.clone()
+    }
+
+    pub fn update_meow_profile_with_progress(&self, profile: &str, tag_hint: Option<&str>, cb: &dyn Fn(u8, &str, u64, u64)) -> Result<String> {
+        let profile = profile.trim().to_ascii_lowercase();
+        if !is_valid_kernel_profile(&profile) {
+            return Err(Error::Message(format!("неизвестный профиль ядра '{profile}': допустимы tiny, meow, full, tiny-upx, upstream")));
+        }
+        if let Some(h) = tag_hint {
+            if !is_safe_tag_hint(h) {
+                return Err(Error::Message("некорректный тег версии ядра".to_owned()));
+            }
+        }
+        if profile == "upstream" {
+            // Delegate without recursing into the profile-preserving wrapper.
+            let res = self.update_meow_upstream_with_progress(tag_hint.filter(|s| !s.trim().is_empty()), cb);
+            if res.is_ok() {
+                let _ = crate::features::set_kernel_profile(&self.settings, "upstream");
+            }
+            return res;
+        }
+
+        cb(2, "Получение информации о релизе ядра форка…", 0, 0);
+        let config = self.load_active_config()?;
+        let repo = std::env::var("PURRWALL_FORK_REPO").unwrap_or_else(|_| DEFAULT_FORK_REPO.to_owned());
+        let release = resolve_fork_release(&repo, tag_hint.filter(|s| !s.trim().is_empty()))?;
+        let (distrib_arch, has_vfp) = read_router_cpu_info();
+        let fork_suffix = fork_suffix_for(&distrib_arch, &self.paths.arch, has_vfp);
+        let pkg_arch = pkg_arch_for(&distrib_arch, &self.paths.arch, &fork_suffix);
+        let label_tag = release.tag.clone();
+
+        let work = make_temp_work(&self.kernel_stage_base(), "meow-prof")?;
+        let result = (|| -> Result<String> {
+            // Fetch release SHA256SUMS via official GitHub API asset endpoint (never raw github.com web).
+            let sums_asset = release.assets.iter().find(|a| a.name == "SHA256SUMS")
+                .ok_or_else(|| Error::Message(format!("в релизе форка {} нет файла SHA256SUMS", release.tag)))?;
+            let sums_path = work.join("SHA256SUMS");
+            download_asset_with_progress(sums_asset, &work, &sums_path, None)?;
+            let sums_text = fs::read_to_string(&sums_path)?;
+
+            if profile == "tiny-upx" {
+                let isuf = format!("_{pkg_arch}.ipk");
+                let asuf = format!("_{pkg_arch}.apk");
+                let pkg_asset = release.assets.iter()
+                    .find(|a| a.name.starts_with("meow-tiny-upx_") && a.name.ends_with(&isuf))
+                    .or_else(|| release.assets.iter().find(|a| a.name.starts_with("meow-tiny-upx-") && a.name.ends_with(&asuf)))
+                    .ok_or_else(|| Error::Message(format!("в релизе {} нет пакета meow-tiny-upx для архитектуры {pkg_arch}", release.tag)))?;
+                let expected_sha = sha256_for_name(&sums_text, &pkg_asset.name)
+                    .ok_or_else(|| Error::Message(format!("в SHA256SUMS нет строки для {}", pkg_asset.name)))?;
+                cb(10, &format!("Скачивание пакета {}…", pkg_asset.name), 0, pkg_asset.size);
+                let pkg_file = work.join(safe_filename(&pkg_asset.name));
+                download_asset_with_progress(pkg_asset, &work, &pkg_file, Some(cb))?;
+                cb(78, "Проверка SHA-256 пакета tiny-upx…", pkg_asset.size, pkg_asset.size);
+                if sha256_file(&pkg_file)? != expected_sha {
+                    return Err(Error::Message("контрольная сумма SHA-256 пакета tiny-upx не совпала; установка отменена".to_owned()));
+                }
+                let extract_dir = work.join("extracted");
+                fs::create_dir_all(&extract_dir)?;
+                extract_archive(&pkg_file, &extract_dir)?;
+                let new_meow = find_named_binary(&extract_dir, "meow")
+                    .ok_or_else(|| Error::Message("в пакете tiny-upx не найден бинарник meow".to_owned()))?;
+                set_executable(&new_meow)?;
+                self.install_meow_binary_candidate(&config, &new_meow, &label_tag, &work, cb)
+            } else {
+                let asset_name = match profile.as_str() {
+                    "tiny" => format!("meow-tiny-{fork_suffix}"),
+                    "meow" => format!("meow-lightweight-{fork_suffix}"),
+                    "full" => format!("meow-full-{fork_suffix}"),
+                    _ => unreachable!(),
+                };
+                if fork_suffix.is_empty() {
+                    return Err(Error::Message("профиль форка не имеет raw-сборки для этой архитектуры; выберите upstream".to_owned()));
+                }
+                let asset = release.assets.iter().find(|a| a.name == asset_name)
+                    .ok_or_else(|| Error::Message(format!("в релизе форка {} нет ядра {asset_name} для вашего CPU", release.tag)))?;
+                let expected_sha = sha256_for_name(&sums_text, &asset.name)
+                    .ok_or_else(|| Error::Message(format!("в SHA256SUMS нет строки для {asset_name}")))?;
+                cb(10, &format!("Скачивание ядра {}…", asset.name), 0, asset.size);
+                let raw_file = work.join(safe_filename(&asset.name));
+                download_asset_with_progress(asset, &work, &raw_file, Some(cb))?;
+                cb(80, "Проверка контрольной суммы SHA-256…", asset.size, asset.size);
+                if sha256_file(&raw_file)? != expected_sha {
+                    return Err(Error::Message(format!("контрольная сумма SHA-256 ядра {asset_name} не совпала; система не изменена")));
+                }
+                let new_meow = raw_file;
+                set_executable(&new_meow)?;
+                self.install_meow_binary_candidate(&config, &new_meow, &label_tag, &work, cb)
+            }
+        })();
+        let _ = fs::remove_dir_all(&work);
+        match result {
+            Ok(msg) => {
+                let src_label = profile_source_label(&profile).to_owned();
+                let _ = self.record_kernel_install(&self.paths, &profile, &src_label, &repo, &label_tag);
+                let _ = crate::features::set_kernel_profile(&self.settings, &profile);
+                Ok(msg)
+            }
+            Err(e) => {
+                Err(Error::Message(format!("Смена сборки ядра ({profile}) не выполнена, прежнее ядро сохранено: {e}")))
+            }
+        }
+    }
+
+    fn record_kernel_install(&self, paths: &UpdatePaths, profile: &str, source: &str, repo: &str, version_tag: &str) -> Result<()> {
+        let sha = sha256_file(&paths.meow_bin).unwrap_or_default();
+        let rec = json!({
+            "profile": profile,
+            "label": kernel_profile_label(profile),
+            "source": source,
+            "repo": repo,
+            "versionTag": version_tag,
+            "sha256": sha,
+            "updatedEpoch": now_unix_secs(),
+        });
+        let dir = &paths.state_dir;
+        fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!(".meow-kernel.{}.tmp", std::process::id()));
+        fs::write(&tmp, serde_json::to_vec_pretty(&rec)?)?;
+        if PathBuf::from(dir.join("meow-kernel.json")).exists() && cfg!(windows) {
+            let _ = fs::remove_file(dir.join("meow-kernel.json"));
+        }
+        fs::rename(&tmp, dir.join("meow-kernel.json"))?;
+        Ok(())
     }
 
     fn perform_meow_update(&self, config: &AppConfig, work: &Path, asset: &ReleaseAsset, tag: &str, all_assets: &[ReleaseAsset], cb: &dyn Fn(u8, &str, u64, u64)) -> Result<String> {
@@ -312,6 +698,10 @@ impl UpdateEngine {
         let new_meow = find_named_binary(&extract_dir, "meow")
             .ok_or_else(|| Error::Message("в скачанном архиве Meow не найден исполняемый файл meow".to_owned()))?;
         set_executable(&new_meow)?;
+        self.install_meow_binary_candidate(config, &new_meow, tag, work, cb)
+    }
+
+    fn install_meow_binary_candidate(&self, config: &AppConfig, new_meow: &Path, tag: &str, work: &Path, cb: &dyn Fn(u8, &str, u64, u64)) -> Result<String> {
 
         // Check `meow -t` on the CURRENT on-disk config BEFORE touching /usr/bin/meow.
         let disk_config: AppConfig = fs::read(&self.paths.config_path).ok()
@@ -335,7 +725,7 @@ impl UpdateEngine {
             fs::set_permissions(&backup, fs::metadata(target)?.permissions())?;
         }
 
-        cb(91, "Замена бинарника Meow и перезапуск службы…", asset.size, asset.size);
+        cb(91, "Замена бинарника Meow и перезапуск службы…", 0, 0);
         // Stage into target's directory and atomically rename.
         let staged = target.with_file_name(format!(".meow.new.{}", std::process::id()));
         copy_file(&new_meow, &staged)?;
@@ -349,7 +739,7 @@ impl UpdateEngine {
         let post_check = (|| -> Result<()> {
             if service_was_running {
                 run_init(&self.paths.init_script, "restart")?;
-                cb(96, "Ожидание готовности нового ядра Meow…", asset.size, asset.size);
+                cb(96, "Ожидание готовности нового ядра Meow…", 0, 0);
                 self.wait_meow_api_ready(&config)?;
             }
             Ok(())
@@ -418,7 +808,7 @@ impl UpdateEngine {
         let repo = config.updates.purrwall_repo.trim();
         let repo = if repo.is_empty() { DEFAULT_PURRWALL_REPO } else { repo };
         let release = fetch_latest_release(repo)?;
-        let asset = select_purrwall_asset(&release, &self.paths.arch)?;
+        let asset = select_purrwall_asset(&release, &self.paths.arch, lite_marker_exists())?;
         let tag = release.tag.trim_start_matches('v').to_owned();
 
         let work = make_temp_work(&self.paths.tmp_dir, "purrwall")?;
@@ -594,7 +984,7 @@ fn check_purrwall_release(config: &AppConfig, arch: &str, _now: u64) -> Result<C
     let repo = config.updates.purrwall_repo.trim();
     let repo = if repo.is_empty() { DEFAULT_PURRWALL_REPO } else { repo };
     let release = fetch_latest_release(repo)?;
-    let asset = select_purrwall_asset(&release, arch).ok();
+    let asset = select_purrwall_asset(&release, arch, lite_marker_exists()).ok();
     let latest = release.tag.trim_start_matches('v').to_owned();
     Ok(ComponentUpdateStatus {
         current: PURRWALL_VERSION.to_owned(),
@@ -641,9 +1031,59 @@ pub struct ReleaseInfo {
 
 fn fetch_latest_release(repo: &str) -> Result<ReleaseInfo> {
     let api_url = releases_api_url(repo);
+    fetch_release_from_api_url(&api_url)
+}
+
+fn fetch_release_tag(repo: &str, tag: &str) -> Result<ReleaseInfo> {
+    let base = releases_api_url(repo);
+    let base = base.strip_suffix("/latest").unwrap_or(&base);
+    let url = format!("{base}/tags/{tag}");
+    fetch_release_from_api_url(&url)
+}
+
+fn fetch_release_or_latest(repo: &str, tag_hint: Option<&str>) -> Result<ReleaseInfo> {
+    match tag_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        None => fetch_latest_release(repo),
+        Some(h) => {
+            let clean = h.trim_start_matches('v');
+            let tag = if h.starts_with("v") { h.to_owned() } else { format!("v{clean}") };
+            fetch_release_tag(repo, &tag)
+        }
+    }
+}
+
+fn resolve_fork_release(repo: &str, hint: Option<&str>) -> Result<ReleaseInfo> {
+    match hint.map(str::trim).filter(|s| !s.is_empty()) {
+        None => fetch_latest_release(repo),
+        Some(h) if h.starts_with("owrt-") => fetch_release_tag(repo, h),
+        Some(h) => {
+            let vnum = h.trim_start_matches('v');
+            let base = releases_api_url(repo);
+            let base = base.strip_suffix("/latest").unwrap_or(&base);
+            let list_url = format!("{base}?per_page=20");
+            let work = make_temp_work(&std::env::temp_dir(), "rellist")?;
+            let dest = work.join("list.json");
+            let dl = http_download(&list_url, &dest, Duration::from_secs(20));
+            let content = dl.and_then(|_| fs::read_to_string(&dest).map_err(Error::from));
+            let _ = fs::remove_dir_all(&work);
+            let text = content?;
+            let arr: Vec<Value> = serde_json::from_str(&text)
+                .map_err(|e| Error::Message(format!("список релизов форка не читается: {e}")))?;
+            let prefix = format!("owrt-v{vnum}");
+            let found = arr.iter().filter_map(|v| v.get("tag_name").and_then(Value::as_str))
+                .find(|t| t.starts_with(&prefix)).map(str::to_owned);
+            match found {
+                Some(tag) => fetch_release_tag(repo, &tag),
+                None => Err(Error::Message(format!("в релизах форка не найден выпуск для версии {h}"))),
+            }
+        }
+    }
+}
+
+fn fetch_release_from_api_url(api_url: &str) -> Result<ReleaseInfo> {
     let work = make_temp_work(&std::env::temp_dir(), "reljson")?;
     let dest = work.join("latest.json");
-    let download = http_download(&api_url, &dest, Duration::from_secs(20));
+    let download = http_download(api_url, &dest, Duration::from_secs(20));
     let content = download.and_then(|_| fs::read_to_string(&dest).map_err(Error::from));
     let _ = fs::remove_dir_all(&work);
     let text = content?;
@@ -715,6 +1155,7 @@ fn select_meow_asset(release: &ReleaseInfo, arch: &str) -> Result<ReleaseAsset> 
     let arch_tokens: Vec<&str> = match arch {
         "aarch64" | "arm64" => vec!["aarch64", "arm64"],
         "x86_64" | "amd64" => vec!["x86_64", "x86-64", "amd64"],
+        "arm" | "armv7" | "armv7l" => vec!["armv7"],
         other => vec![other],
     };
     let candidates: Vec<&ReleaseAsset> = release.assets.iter()
@@ -734,18 +1175,28 @@ fn select_meow_asset(release: &ReleaseInfo, arch: &str) -> Result<ReleaseAsset> 
         .ok_or_else(|| Error::Message(format!("в релизе Meow {} не найден подходящий пакет для архитектуры {arch}", release.tag)))
 }
 
-fn select_purrwall_asset(release: &ReleaseInfo, arch: &str) -> Result<ReleaseAsset> {
-    let arch_tokens: Vec<&str> = match arch {
-        "aarch64" | "arm64" => vec!["aarch64", "arm64"],
-        "x86_64" | "amd64" => vec!["x86_64", "amd64"],
-        other => vec![other],
+fn lite_marker_exists() -> bool {
+    #[cfg(unix)]
+    { Path::new("/etc/purrwall/lite").exists() }
+    #[cfg(not(unix))]
+    { false }
+}
+
+fn select_purrwall_asset(release: &ReleaseInfo, arch: &str, lite: bool) -> Result<ReleaseAsset> {
+    let arch_tokens: Vec<String> = match arch {
+        "aarch64" | "arm64" => vec!["-aarch64".to_owned()],
+        "arm" | "armv7" | "armv7l" => vec!["-armv7".to_owned()],
+        "x86_64" | "amd64" => vec!["-x86_64".to_owned()],
+        "riscv64" | "riscv64gc" => vec!["-riscv64".to_owned()],
+        other => vec![format!("-{other}")],
     };
     release.assets.iter()
         .filter(|a| a.name.ends_with(".tar.gz") && !a.name.ends_with(".sha256"))
-        .filter(|a| a.name.contains("purrwall") && arch_tokens.iter().any(|t| a.name.contains(t)))
+        .filter(|a| a.name.contains("purrwall") && arch_tokens.iter().any(|t| a.name.contains(t.as_str())))
+        .filter(|a| a.name.contains("-lite") == lite)
         .next()
         .cloned()
-        .ok_or_else(|| Error::Message(format!("в релизе PurrWall {} не найден архив .tar.gz для архитектуры {arch}", release.tag)))
+        .ok_or_else(|| Error::Message(format!("в релизе PurrWall {} не найден архив .tar.gz для архитектуры {arch} ({})", release.tag, if lite { "lite" } else { "full" })))
 }
 
 fn download_asset_with_progress(asset: &ReleaseAsset, tmp_base: &Path, dest: &Path, progress: Option<&dyn Fn(u8, &str, u64, u64)>) -> Result<()> {
@@ -1187,6 +1638,28 @@ fn replace_file(from: &Path, to: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fork_suffix_and_sha_sums_and_profile_ids_are_exact() {
+        assert!(is_valid_kernel_profile("tiny"));
+        assert!(is_valid_kernel_profile("tiny-upx"));
+        assert!(!is_valid_kernel_profile("evil; rm -rf /"));
+        assert_eq!(fork_suffix_for("arm_cortex-a9", "armv7l", false), "armv7-sf");
+        assert_eq!(fork_suffix_for("arm_cortex-a9", "armv7l", true), "armv7-a9");
+        assert_eq!(fork_suffix_for("arm_cortex-a9_vfpv3-d16", "armv7l", true), "armv7-a9");
+        assert_eq!(fork_suffix_for("arm_cortex-a7_neon-vfpv4", "armv7l", true), "armv7");
+        assert_eq!(fork_suffix_for("aarch64_cortex-a53", "aarch64", true), "aarch64");
+        assert_eq!(fork_suffix_for("mipsel_24kc", "mips", false), "mipsel");
+        assert_eq!(fork_suffix_for("mips_24kc", "mips", false), "mips");
+        assert_eq!(fork_suffix_for("x86_64", "x86_64", true), "");
+        assert_eq!(pkg_arch_for("aarch64_cortex-a53", "aarch64", "aarch64"), "aarch64_cortex-a53");
+        let sums = "d58bfab9aa9c0ece7b45bb7c9217b0a387da5ca37172a5ec8108d6b01d3d59ce  meow-tiny-aarch64\n1111111111111111111111111111111111111111111111111111111111111111 *meow-lightweight-aarch64\n";
+        assert_eq!(sha256_for_name(sums, "meow-tiny-aarch64").unwrap(), "d58bfab9aa9c0ece7b45bb7c9217b0a387da5ca37172a5ec8108d6b01d3d59ce");
+        assert_eq!(sha256_for_name(sums, "meow-lightweight-aarch64").unwrap(), "1".repeat(64));
+        assert!(sha256_for_name(sums, "missing").is_none());
+        assert!(is_safe_tag_hint("owrt-v0.33.3-3"));
+        assert!(!is_safe_tag_hint("v1.0 && reboot"));
+    }
+
     use super::*;
 
     #[test]
@@ -1248,6 +1721,20 @@ mod tests {
         assert_eq!(a.name, "meow-v0.34.1-aarch64-unknown-linux-musl.tar.gz");
         let x = select_meow_asset(&release, "x86_64").unwrap();
         assert_eq!(x.name, "meow-v0.34.1-x86_64-unknown-linux-musl.tar.gz");
+
+        let pw_rel = ReleaseInfo {
+            tag: "v0.2.0".to_owned(),
+            assets: vec![
+                ReleaseAsset { name: "purrwall-0.2.0-aarch64-lite.tar.gz".into(), url: "u".into(), api_url: String::new(), size: 0 },
+                ReleaseAsset { name: "purrwall-0.2.0-aarch64.tar.gz".into(), url: "u".into(), api_url: String::new(), size: 0 },
+                ReleaseAsset { name: "purrwall-0.2.0-armv7.tar.gz".into(), url: "u".into(), api_url: String::new(), size: 0 },
+                ReleaseAsset { name: "purrwall-0.2.0-aarch64.tar.gz.sha256".into(), url: "u".into(), api_url: String::new(), size: 0 },
+            ],
+        };
+        assert_eq!(select_purrwall_asset(&pw_rel, "aarch64", false).unwrap().name, "purrwall-0.2.0-aarch64.tar.gz");
+        assert_eq!(select_purrwall_asset(&pw_rel, "aarch64", true).unwrap().name, "purrwall-0.2.0-aarch64-lite.tar.gz");
+        assert_eq!(select_purrwall_asset(&pw_rel, "arm", false).unwrap().name, "purrwall-0.2.0-armv7.tar.gz");
+        assert!(select_purrwall_asset(&pw_rel, "riscv64", false).is_err());
     }
 
     #[test]

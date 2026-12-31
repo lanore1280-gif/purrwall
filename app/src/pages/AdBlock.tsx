@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { CheckCircle2, Download, RefreshCw, SearchCheck, Shield, ShieldAlert, ShieldCheck, Zap } from 'lucide-react'
+import { Download, RefreshCw, SearchCheck, Shield, ShieldAlert, ShieldCheck, Zap } from 'lucide-react'
 import { Panel, StatusBadge } from '@/components/common'
 import { SettingToggle } from '@/components/SettingToggle'
 import { useDashboard } from '@/hooks/useDashboard'
@@ -178,7 +178,7 @@ export default function AdBlockPage() {
                 <small className="field-help">Добавляется к выбранному пресету. Изменения вступят в силу после применения.</small>
               </label>
             </div>
-            <div className="page-actions"><button type="submit" className="button button-primary" disabled={isBusy}><CheckCircle2 />Применить списки исключений</button></div>
+            <p className="field-help">Белый список и дополнительная блокировка сохраняются и вступают в силу общей кнопкой <b>«Сохранить и применить»</b> в карточке «Общее управление» выше — отдельная вторая кнопка применения здесь не нужна. Чтобы проверить конкретный домен сразу, используйте форму «Проверить домен» справа.</p>
           </form>
         </Panel>
       </div>

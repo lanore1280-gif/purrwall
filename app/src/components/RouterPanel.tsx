@@ -99,11 +99,11 @@ export default function RouterPanel() {
         </div>
 
         <div className="resource-card dns-ping-card">
-          <div className="resource-head"><Activity /><span>Пинг DNS ({router.dnsServer || '8.8.8.8'})</span></div>
+          <div className="resource-head"><Activity /><span>Пинг DNS напрямую ({router.dnsServer || '8.8.8.8'})</span></div>
           <div className="resource-value">{router.dnsPingMs !== null && router.dnsPingMs !== undefined ? `${router.dnsPingMs}` : '—'}{router.dnsPingMs !== null && router.dnsPingMs !== undefined && <small> мс</small>}</div>
           <p className="resource-sub">Прямой DNS-резолвер роутера (не через VPN)</p>
           <MeterBar percent={router.dnsPingMs !== null && router.dnsPingMs !== undefined ? Math.min(100, (router.dnsPingMs / 150) * 100) : 0} tone={(router.dnsPingMs ?? 0) > 100 ? 'warn' : 'green'} />
-          <p className="resource-foot">Замер каждые 2 с · пинг туннеля — на карточках VPN</p>
+          <p className="resource-foot">ICMP с роутера мимо VPN · пинг туннеля — на карточках VPN</p>
         </div>
 
         <div className="resource-card adblock-stats-card" data-testid="adblock-stats-card">
