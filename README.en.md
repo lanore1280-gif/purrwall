@@ -11,15 +11,20 @@
 ![OpenWrt](https://img.shields.io/badge/OpenWrt-23.05%2B%20%7C%2025.12-00B5E2?logo=openwrt&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-static%20musl-DEA584?logo=rust&logoColor=black)
 ![LuCI](https://img.shields.io/badge/LuCI-React%20UI-61DAFB?logo=react&logoColor=black)
-![Arch](https://img.shields.io/badge/Release%20arch-aarch64-orange)
+[![Download release](https://img.shields.io/badge/Download-0.1.2%20Full%20%2F%20Lite-orange?logo=github&logoColor=white)](https://github.com/lanore1280-gif/purrwall/releases/latest)
+[![GitHub Release](https://img.shields.io/github/v/release/lanore1280-gif/purrwall?label=GitHub%20Release&logo=github)](https://github.com/lanore1280-gif/purrwall/releases)
+![Arch](https://img.shields.io/badge/Arch-aarch64%20%7C%20armv7%20%7C%20riscv64%20%7C%20x86__64-blue)
 ![License](https://img.shields.io/badge/License-MIT-green)
+
+### ⬇️ [Download PurrWall 0.1.2 — Full & Lite archives (one click)](https://github.com/lanore1280-gif/purrwall/releases/latest) · [All releases](https://github.com/lanore1280-gif/purrwall/releases)
 
 </div>
 
 ---
 
 > **Status:** `0.1.2` (stable release) · architectures **ARM64 (`aarch64`), ARMv7 (`armv7`), RISC-V 64 (`riscv64`), x86-64 (`x86_64`)** (musl)  
-> Supports both OpenWrt package managers — **`opkg`** (23.05 / 24.10) and **`apk`** (25.12+).
+> Supports both OpenWrt package managers — **`opkg`** (23.05 / 24.10) and **`apk`** (25.12+).  
+> **Where to get packages:** the **[Releases page on GitHub](https://github.com/lanore1280-gif/purrwall/releases)** or the **Download** button above — all CPU-specific Full/Lite archives and installers are attached there.
 
 ## Contents
 
@@ -153,17 +158,25 @@ Local `.tar.gz` sizes (MiB = 1 048 576 bytes, exact bytes in parentheses) from t
 
 ### Requirements
 
-- OpenWrt **23.05+** or **25.12+** on **aarch64** (for example, MediaTek Filogic boards), ~12–16 MB of free flash and ~50 MB RAM for the Meow process.
+- OpenWrt **23.05 / 24.10 / 25.12+** (musl, `opkg` or `apk`). CPUs: **`aarch64` (ARM64)** — MediaTek Filogic, Rockchip, Raspberry Pi 4/5, etc.; **`armv7` (ARMv7 with VFP/FPU)**; **`riscv64`**; **`x86_64`** (mini PCs and x86 routers). `mips`/`mipsel` builds are not in release `0.1.2` yet (handled separately via CI).
+- RAM and flash requirements are much lower with **Lite + the lean `meow-tiny` kernel**. Measured kernel footprint (OpenWrt OS and dnsmasq themselves use another ~20–30 MB on top):
+
+| Edition and kernel | Meow process RAM | Recommended total router RAM | Free flash space |
+| --- | --- | --- | --- |
+| **Lite + `meow-tiny`** (VLESS Reality/Vision, Trojan, Hysteria2) | **~7.5–8 MB** idle without ad-block rule lists (~17–20 MB with ad lists loaded) | **64 MB or more** (32–64 MB possible very lean with extras off; 16 MB RAM risks OOM and is not recommended) | **~14–16 MB** with embedded kernel (less on compressed UBIFS/JFFS2) |
+| **Full + official `meow-rs`** (all protocols + extras) | **~36–39 MB RSS** on a config with lists | **128 MB or more** (comfortably **256+ MB**) | **~40 MB or more** free (for controller, `curl`, kernel and lists; more for `meow-full`) |
+
+The `install.sh` installer checks actual `df` on your filesystem and available RAM, warns explicitly below 32 MB RAM, and never overwrites an existing kernel unless you choose to.
 - AmneziaWG requires `kmod-amneziawg` and `amneziawg-tools` (the installer uses verified bundled packages for supported OpenWrt versions or the standard package manager).
 
 ### SSH installer directly on the router (menu 1–5 and y/n)
 
 The `installer/purrwall-ssh.sh` script runs **directly on the OpenWrt router** inside an SSH session (BusyBox `ash`; no `scp`, `sftp`, or `python` needed on the router). The **router itself downloads** the package and checksum straight from GitHub's official Releases API. You only press menu keys (`1`–`5`, `0` to quit) and answer `y` / `n` (`Enter` accepts the default):
 
-- `1` — install or update PurrWall (configs, lists, and profiles are preserved; config backup saved in `/tmp` on the router);
+- `1` — install or update PurrWall (configs, lists, and profiles are preserved; config backup saved on router flash in `/etc/.purrwall-ssh-stage`, not in `/tmp` RAM);
 - `2` — check router, service, interface, and routing-list status (read-only);
-- `3` — download the package to `/tmp` on the router and verify SHA-256 without installing;
-- `4` — save a backup of configs on the router (`/tmp`);
+- `3` — download the package onto router flash (`/etc/.purrwall-ssh-stage`) and verify SHA-256 without installing;
+- `4` — save a backup of configs on the router (to flash in `/etc/.purrwall-ssh-stage`);
 - `5` — uninstall PurrWall (`y/n` choice: keep configs or remove everything).
 
 **Windows — one click:** download `Install-PurrWall-SSH.cmd` from the [latest release](https://github.com/lanore1280-gif/purrwall/releases/latest) and double-click it (defaults to `192.168.1.1` and `root` — just press Enter or type your own values). Or run in PowerShell:
@@ -258,7 +271,7 @@ Developer docs: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/RPC.md`](
 ## Privacy and architecture
 
 - The Amnezia Premium subscription key is stored separately at `/etc/purrwall/amnezia-premium.key` (`0600`, root only) and is **never** written to `config.json`, tunnel `.conf` files (`vpn://` comment lines are stripped), `snapshot` responses, or error messages.
-- For Amnezia gateway requests the bundle includes a static `curl` binary (SHA-256 verified at build time, checked for static aarch64 ELF, installed at `/usr/libexec/purrwall/curl`). The encrypted envelope (`key_payload`/`api_payload`) is piped to `curl` via stdin (`--data-binary @-`); decrypted `auth_data.api_key` and `vpn://` links never appear in process argv and are redacted from error messages.
+- Amnezia gateway requests go through Meow's local HTTP proxy in one of two ways depending on the edition: **Full** bundles a static `curl` (`/usr/libexec/purrwall/curl`, SHA-256 checked at build time), while **Lite** (no `curl` binary, saving ~10 MB of flash) uses the **built-in pure-Rust HTTP/1.1 client** inside the controller itself (`amnezia_gateway.rs`). With the Rust client no external process is spawned at all, so secrets never leave controller memory; with `curl` the encrypted envelope (`key_payload`/`api_payload`) is piped via stdin only (`--data-binary @-`). In both cases decrypted `auth_data.api_key` and `vpn://` links never appear in process argv and are redacted from error messages.
 - Local DoH CA secret and server key (`/etc/purrwall/doh-ca.secret`, `doh.key`) are stored with `0600` permissions; profiles embed only the public root CA certificate.
 
 

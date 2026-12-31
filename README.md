@@ -11,15 +11,20 @@
 ![OpenWrt](https://img.shields.io/badge/OpenWrt-23.05%2B%20%7C%2025.12-00B5E2?logo=openwrt&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-static%20musl-DEA584?logo=rust&logoColor=black)
 ![LuCI](https://img.shields.io/badge/LuCI-React%20UI-61DAFB?logo=react&logoColor=black)
-![Arch](https://img.shields.io/badge/Release%20arch-aarch64-orange)
+[![Скачать релиз](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D1%80%D0%B5%D0%BB%D0%B8%D0%B7-0.1.2%20Full%20%2F%20Lite-orange?logo=github&logoColor=white)](https://github.com/lanore1280-gif/purrwall/releases/latest)
+[![GitHub Release](https://img.shields.io/github/v/release/lanore1280-gif/purrwall?label=GitHub%20Release&logo=github)](https://github.com/lanore1280-gif/purrwall/releases)
+![Arch](https://img.shields.io/badge/Arch-aarch64%20%7C%20armv7%20%7C%20riscv64%20%7C%20x86__64-blue)
 ![License](https://img.shields.io/badge/License-MIT-green)
+
+### ⬇️ [Скачать PurrWall 0.1.2 (архивы Full и Lite — в один клик)](https://github.com/lanore1280-gif/purrwall/releases/latest) · [Страница всех релизов](https://github.com/lanore1280-gif/purrwall/releases)
 
 </div>
 
 ---
 
 > **Статус:** `0.1.2` (стабильный релиз) · архитектуры **ARM64 (`aarch64`), ARMv7 (`armv7`), RISC-V 64 (`riscv64`), x86-64 (`x86_64`)** (musl)  
-> Пакет работает с обоими менеджерами пакетов OpenWrt — **`opkg`** (23.05 / 24.10) и **`apk`** (25.12+).
+> Пакет работает с обоими менеджерами пакетов OpenWrt — **`opkg`** (23.05 / 24.10) и **`apk`** (25.12+).  
+> **Где брать архивы:** раздел **[Releases на GitHub](https://github.com/lanore1280-gif/purrwall/releases)** или кнопка **«Скачать»** выше — там лежат все архивы для разных процессоров и установщики.
 
 ## Содержание
 
@@ -155,17 +160,25 @@
 
 ### Требования
 
-- OpenWrt **23.05+** или **25.12+** на **aarch64** (например, устройства на MediaTek Filogic), свободное место во flash ~12–16 МБ и RAM ~50 МБ под процесс Meow.
+- OpenWrt **23.05 / 24.10 / 25.12+** (musl, `opkg` или `apk`). Процессоры: **`aarch64` (ARM64)** — MediaTek Filogic, Rockchip, Raspberry Pi 4/5 и др.; **`armv7` (ARMv7 с VFP/FPU)**; **`riscv64`**; **`x86_64`** (мини-ПК и x86-роутеры). Сборки для `mips`/`mipsel` в релиз `0.1.2` пока не входят (готовятся отдельно через CI).
+- Требования к **ОЗУ и flash** заметно ниже, если поставить **Lite с лёгким ядром `meow-tiny`**. Ориентируйтесь на таблицу (расход ОЗУ указан по живым замерам на реальном роутере; ОС OpenWrt и dnsmasq занимают ещё свои ~20–30 МБ сверх ядра):
+
+| Режим и ядро | ОЗУ самого ядра Meow | ОЗУ всего роутера (рекомендация) | Свободное место во flash |
+| --- | --- | --- | --- |
+| **Lite + `meow-tiny`** (VLESS Reality/Vision, Trojan, Hysteria2) | **~7,5–8 МБ** в простое без списков рекламы (~17–20 МБ со списками рекламы) | **от 64 МБ** (можно экономно на 32–64 МБ с выключенными допами; 16 МБ ОЗУ — на грани OOM, не рекомендуется) | **от ~14–16 МБ** с вшитым ядром (на UBIFS/JFFS2 занимает меньше за счёт сжатия ФС) |
+| **Full + официальный `meow-rs`** (все протоколы + все допы) | **~36–39 МБ RSS** на конфигурации со списками | **от 128 МБ** (комфортно **256+ МБ**) | **от ~40 МБ** свободно (под контроллер, `curl`, ядро и списки; больше для `meow-full`) |
+
+Установщик `install.sh` сам проверяет свободное место по фактическому `df` на вашей файловой системе и объём ОЗУ, честно предупреждает при `< 32 МБ` ОЗУ и не затирает существующее ядро без явного выбора.
 - Для AmneziaWG нужны пакеты `kmod-amneziawg` и `amneziawg-tools` (установщик использует встроенные проверенные пакеты из комплекта для поддерживаемой версии OpenWrt или штатный менеджер пакетов).
 
 ### SSH-установщик прямо на роутере (меню 1–5 и y/n)
 
 Скрипт `installer/purrwall-ssh.sh` работает **непосредственно на роутере** внутри SSH-сессии (BusyBox `ash`, без `scp`/`sftp`/`python` на роутере). Пакет и контрольную сумму **роутер скачивает сам напрямую с GitHub** через официальный Releases API, а вы только выбираете пункт меню (`1`–`5`, `0` — выход) и отвечаете `y` / `n` (`Enter` — дефолт):
 
-- `1` — установить или обновить PurrWall (конфиги, списки и профили сохраняются; резервная копия в `/tmp` на роутере);
+- `1` — установить или обновить PurrWall (конфиги, списки и профили сохраняются; резервная копия на flash роутера в `/etc/.purrwall-ssh-stage`, а не в оперативной памяти);
 - `2` — диагностика состояния роутера, службы, интерфейсов и списков (ничего не меняет);
-- `3` — скачать пакет на роутер в `/tmp` и проверить SHA-256 без установки;
-- `4` — сохранить резервную копию конфигов на роутере (`/tmp`);
+- `3` — скачать пакет на роутер во flash (`/etc/.purrwall-ssh-stage`) и проверить SHA-256 без установки;
+- `4` — сохранить резервную копию конфигов на роутере (на flash в `/etc/.purrwall-ssh-stage`);
 - `5` — удалить PurrWall (выбор `y/n`: с сохранением конфигов или полностью).
 
 **Windows — одним кликом:** скачайте файл `Install-PurrWall-SSH.cmd` из [последнего релиза](https://github.com/lanore1280-gif/purrwall/releases/latest) и запустите двойным кликом (по умолчанию `192.168.1.1` и `root`, просто нажимайте Enter или введите свои значения). Либо выполните в PowerShell:
@@ -232,7 +245,7 @@ cd purrwall-0.1.2-aarch64
 
 ## Сборка из исходников
 
-Требования на ПК сборки: Rust `1.101.0` (GNU toolchain с `rust-lld` и target `aarch64-unknown-linux-musl`), Node.js + npm, Git Bash (на Windows).
+Требования на ПК сборки: Rust `1.101.0` (toolchain с `rust-lld` и нужным musl target: `aarch64-unknown-linux-musl`, `armv7-unknown-linux-musleabi`, `riscv64gc-unknown-linux-musl` или `x86_64-unknown-linux-musl`), Node.js + npm, Git Bash (на Windows). Мульти-арх бандлы Full/Lite собираются скриптом `openwrt/build-variant.sh`.
 
 ```bash
 cd purrwall
@@ -260,7 +273,7 @@ cd .. && cargo test --workspace
 ## Приватность и архитектура
 
 - Ключ подписки Amnezia Premium вводится только пользователем через форму, хранится отдельно в `/etc/purrwall/amnezia-premium.key` с правами `0600` (только root) и **никогда** не подставляется в поле ввода, не попадает в `config.json`, в файлы `.conf` туннелей (комментарии `vpn://` вырезаются), в `snapshot` или в сообщения ошибок.
-- Для запросов к API-шлюзу Amnezia в пакет встроен статический `curl` (проверяется SHA-256 на машине сборки, проверяется статический ELF aarch64), устанавливаемый как `/usr/libexec/purrwall/curl`. Зашифрованный конверт (`key_payload`/`api_payload`) передаётся в `curl` только через stdin (`--data-binary @-`), а расшифрованные `auth_data.api_key` и `vpn://` не попадают в командную строку процесса и маскируются в текстах ошибок.
+- Запросы к API-шлюзу Amnezia идут через локальный HTTP-прокси Meow двумя способами в зависимости от редакции: в **Full** используется встроенный статический `curl` (`/usr/libexec/purrwall/curl`, проверяется SHA-256 на машине сборки), а в **Lite** (где `curl` не ставится, чтобы сэкономить ~10 МБ flash) — **встроенный чистый Rust HTTP/1.1 клиент** прямо внутри контроллера (`amnezia_gateway.rs`). При работе через Rust-клиент внешний процесс вообще не запускается, и секреты не покидают память контроллера; при работе через `curl` зашифрованный конверт (`key_payload`/`api_payload`) передаётся только через stdin (`--data-binary @-`). В обоих случаях расшифрованные `auth_data.api_key` и `vpn://` не попадают в командную строку процесса и маскируются в текстах ошибок.
 - Ключи и сертификаты локального CA DoH (`/etc/purrwall/doh-ca.secret`, `doh.key`) также хранятся с правами `0600`; в профиль встраивается только публичный сертификат корневого CA.
 
 
